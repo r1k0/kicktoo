@@ -29,12 +29,11 @@ emerge_global_opts="--usepkgonly --binpkg-respect-use=n --autounmask --autounmas
 #  - gentoo-kernel-bin is emerged from its ebuild by pre_build_kernel below:
 #    the ebuild fetches a prebuilt kernel image, so nothing compiles, and
 #    the engine then skips the kernel build
-#  - the initramfs is built with dracut, which the binhost does carry
+#  - the initramfs is left to gentoo-kernel-bin's default initramfs USE (ON):
+#    it generates the initramfs itself via installkernel at emerge time, so
+#    kicktoo's initramfs builder steps stay off (no dracut/genkernel for now)
 skip install_kernel_builder
 kernel_sources          gentoo-kernel-bin
-initramfs_builder       dracut
-genkernel_kernel_opts    --loglevel=5
-genkernel_initramfs_opts --loglevel=5
 
 grub_install /dev/sda
 
@@ -62,27 +61,11 @@ pre_build_kernel() {
     spawn_chroot "emerge --usepkg --binpkg-respect-use=n --autounmask --autounmask-write --autounmask-continue=y ${kernel_sources}" || die "Could not emerge ${kernel_sources}"
 }
 
-# dracut needs the kernel version: detect the installed one so the
-# initramfs matches the kernel kicktoo's bootloader will pick up
-pre_build_initramfs() {
-    local kver
-    kver=$(ls "${chroot_dir}/lib/modules" 2>/dev/null | grep -vE '^(build|modules|source)$' | head -1)
-    [ -n "${kver}" ] || die "Could not determine installed kernel version for dracut"
-    dracut_initramfs_opts="--kver ${kver} /boot/initramfs-${kver}.img"
-}
-
 # point portage at the Gentoo binhost (per-arch) and let it fetch and use
 # binary packages by default; --usepkgonly above keeps the merges
 # binaries-only. Written right after the stage3 is unpacked, before the
 # first emerge of the run.
 post_unpack_stage_tarball() {
-    # gentoo-kernel-bin turns on the initramfs USE by default (kernel-install
-    # eclass IUSE="+initramfs"), which makes it generate its own initramfs via
-    # installkernel[dracut] and drag in that USE mismatch. kicktoo builds the
-    # initramfs itself (dracut above), so switch the package's initramfs USE
-    # off - it then only provides the kernel.
-    spawn_chroot "mkdir -p /etc/portage/package.use && echo 'sys-kernel/gentoo-kernel-bin -initramfs' > /etc/portage/package.use/kicktoo"
-
     local binhost_uri
     case "${arch}" in
         amd64) binhost_uri="https://distfiles.gentoo.org/releases/amd64/binpackages/23.0/x86-64/" ;;
