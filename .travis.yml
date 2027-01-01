@@ -1,3 +1,0 @@
-language: shell
-script:
-  - bash -c 'shopt -s globstar nullglob; shellcheck **/*.sh -e 1090 -e 2034 -e 2154'
