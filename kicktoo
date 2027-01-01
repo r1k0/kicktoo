@@ -73,12 +73,17 @@ Options:
 
 Tip:
     read profiles/config.txt for all profile features and options
-  #
+ 
+Install: 
   # $0 --profile profiles/gentoo/gentoo.profile
 OR
   # $0 --dump --profile profiles/gentoo/gentoo.profile
   # $0 --export /tmp/myconf --profile profiles/gentoo/gentoo.profile
   # $0 --import /tmp/myconf
+
+Post open/close:
+  # $0 -o -p profiles/gentoo/gentoo.profile
+  # $0 --close
 
 EOF
 }
@@ -190,6 +195,18 @@ while [ ${#} -gt 0 ]; do
     -*)
         usage "You have specified an invalid option: ${a}"
         exit 1
+        ;;
+    *)
+        # bare (non-option) argument: an existing file is taken as the
+        # profile, so "kicktoo -o gentoo.profile" works like
+        # "kicktoo -o -p gentoo.profile" (and "--close <profile>" too)
+        if [ -f "${a}" ]; then
+            profile_set="yes"
+            profile="${a}"
+        else
+            usage "'${a}' is not a file"
+            exit 1
+        fi
         ;;
     esac
     unset a
@@ -318,6 +335,15 @@ if [ -n "${profile}" ]; then
     # stage_latest now pulls .tar.xz stage3 tarballs from distfiles.gentoo.org
     grep -q -e xz -e stage_latest "${profile}" && has "unxz"
     grep -q gptpart "${profile}" && has "sgdisk"
+fi
+
+# --chroot/--close need a profile to know which devices to mount/unmount
+if [ "${chrootme}" == "yes" ] || [ "${closeme}" == "yes" ]; then
+    if [ -z "${profile}" ]; then
+        echo "You must give a profile for --chroot/--close, e.g.:"
+        echo "  $0 -o -p profiles/gentoo/gentoo.profile"
+        exit 1
+    fi
 fi
 
 # chroot into a broken profile run
