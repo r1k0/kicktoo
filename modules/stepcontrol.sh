@@ -16,20 +16,30 @@ autoresume_runstep() {
     [ -n "${2}" ] && doskip="yes"
 
     if ! [ -f "${autoresume_step_file}" ] && [ "${autoresume}" == "yes" ]; then
-        [ ${doskip} == "yes" ] &&
+        local rc=0
+        if [ ${doskip} == "no" ]; then
+            ${func}
+            rc=$?
+        else
             debug autoresume_runstep "SKIPPING ${func}"
+        fi
 
-        [ ${doskip} == "no" ] && ${func}
         # NOTE do not setup autoresume points for the following runsteps:
         #    starting_cleanup     (since we do cleanup on start)
         #    finishing_cleanup    (since it makes no sense resuming the last runstep)
         #    failure_cleanup      (since it makes no sense)
         #    get_latest_stage_uri (since this one sets stage_uri)
-        [ "${func}" != "finishing_cleanup"    ] &&
-        [ "${func}" != "starting_cleanup"     ] &&
-        [ "${func}" != "failure_cleanup"      ] &&
-        [ "${func}" != "get_latest_stage_uri" ] &&
-            touch "${autoresume_step_file}"
+        # NOTE: for these four, return the function's own exit code - the
+        #       exclusion tests below would yield 1 for them, and that makes
+        #       runstep's "autoresume_runstep || func" fallback execute the
+        #       function a second time (double cleanup on every install)
+        case "${func}" in
+            finishing_cleanup|starting_cleanup|failure_cleanup|get_latest_stage_uri)
+                return ${rc}
+                ;;
+        esac
+
+        touch "${autoresume_step_file}"
     else
         # NOTE we want to run these runsteps anyway, don't skip
         #   mount*

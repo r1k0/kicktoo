@@ -1050,8 +1050,12 @@ cleanup() {
     [ -n "$1" ] && function warn() { false; }
 
     # NOTE makes sense to swapoff before all I think
+    # NOTE only deactivate devices that are actually active swap - a repeated
+    #       cleanup pass or a never-activated swap would otherwise warn
     for swap in ${swapoffs}; do
-        spawn "swapoff ${swap}" || warn "Could not deactivate swap on ${swap}"
+        if grep -q "^${swap}[[:space:]]" /proc/swaps 2>/dev/null; then
+            spawn "swapoff ${swap}" || warn "Could not deactivate swap on ${swap}"
+        fi
     done
 
     if [ -f "/proc/mounts" ]; then
@@ -1120,7 +1124,10 @@ finishing_cleanup() {
     if ! spawn "rm -rf ${autoresume_profile_dir}/"; then
         warn "Unable to remove ${autoresume_profile_name}'s autoresume points"
     fi
-    if [ -f "${logfile}" ] && [ -d "${chroot_dir}" ]; then
+    # NOTE the chroot must actually be mounted for the logfile copy to make
+    #       sense - after cleanup unmounted it, ${chroot_dir} still exists
+    #       but is empty, and cp would fail with a spurious warning
+    if [ -f "${logfile}" ] && [ -d "${chroot_dir}" ] && grep -q " ${chroot_dir} " /proc/mounts 2>/dev/null; then
         spawn "cp ${logfile} ${chroot_dir}/root/$(basename "${logfile}")" || warn "Could not copy install logfile into chroot"
     fi
     cleanup
