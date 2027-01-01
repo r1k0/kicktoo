@@ -470,6 +470,11 @@ if command -v curl >/dev/null 2>&1 &&
     assert_grep "limine profile: stage3 resolved" \
         "stage_uri=https://distfiles.gentoo.org/releases/amd64/autobuilds/.+\.tar\.(xz|bz2|gz)" "${limine_dump}"
     assert_grep "limine profile: vfat boot mount" "/dev/sda1:vfat:/boot" "${limine_dump}"
+
+    limine_kbin_dump=$(./kicktoo --dump --profile profiles/gentoo/gentoo-limine-kbin.profile 2>/dev/null)
+    assert_grep "limine-kbin profile: bootloader" "bootloader=limine" "${limine_kbin_dump}"
+    assert_grep "limine-kbin profile: prebuilt kernel" "kernel_sources=gentoo-kernel-bin" "${limine_kbin_dump}"
+    assert_grep "limine-kbin profile: vfat boot mount" "/dev/sda1:vfat:/boot" "${limine_kbin_dump}"
 fi
 
 rm -f "${tmp_profile}" "${export_file}"
