@@ -9,7 +9,20 @@ get_arch() {
 }
 
 get_mac_address() {
-    ifconfig | grep HWaddr | head -n 1 | sed -e 's:^.*HWaddr ::' -e 's: .*$::'
+    local mac=""
+
+    # prefer "ip link" (modern); fall back to ifconfig (old livecds)
+    if command -v ip >/dev/null 2>&1; then
+        mac=$(ip link show | awk '/link\/ether/ { print tolower($2); exit }')
+    fi
+    if [ -z "${mac}" ]; then
+        mac=$(ifconfig 2>/dev/null | awk '{
+            for (i = 1; i < NF; i++)
+                if ($i == "HWaddr" || $i == "ether") { print tolower($(i + 1)); exit }
+        }')
+    fi
+
+    echo "${mac}"
 }
 
 get_uuid() {
@@ -60,24 +73,23 @@ check_emerge_installed_pkg() {
 }
 
 secs_to_minutes_to_hours() {
-	  local h m s
-    if [[ -z "${1}" || "${1}" -lt 60 ]] ;then
-        s="${1}"
-        echo "${s}s"
-    elif [[ -z "${1}" || "${1}" -lt 3600 && "${1}" -gt 60 ]]; then
-        time_mins=$(echo "scale=2; ${1}/60" | bc)
-        m=$(echo ${time_mins}    | cut -d'.' -f1)
-        s="0.$(echo ${time_mins} | cut -d'.' -f2)"
-        s=$(echo ${s}*60 | bc | awk '{print int($1+0.5)}')
+    local secs=$1 h m s
+
+    if ! [[ "${secs}" =~ ^[0-9]+$ ]]; then
+        echo "${secs}"
+        return
+    fi
+
+    if (( secs < 60 )); then
+        echo "${secs}s"
+    elif (( secs < 3600 )); then
+        m=$(( secs / 60 ))
+        s=$(( secs % 60 ))
         echo "${m}m ${s}s"
-    elif [[ -z "${1}" || "${1}" -gt 3600 ]]; then
-        time_mins=$(echo "scale=2; ${1}/60" | bc)
-        time_hours=$(echo "scale=2; ${1}/3600" | bc)
-        h=$(echo ${time_hours}    | cut -d'.' -f1)
-        m="0.$(echo ${time_hours} | cut -d'.' -f2)"
-        m=$(echo ${m}*60 | bc | awk '{print int($1+0.5)}')  # ???
-        s="0.$(echo ${time_mins} | cut -d'.' -f2)"
-        s=$(echo ${s}*60 | bc | awk '{print int($1+0.5)}')
+    else
+        h=$(( secs / 3600 ))
+        m=$(( (secs % 3600) / 60 ))
+        s=$(( secs % 60 ))
         echo "${h}h ${m}m ${s}s"
     fi
 }

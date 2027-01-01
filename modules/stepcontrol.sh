@@ -81,11 +81,19 @@ runstep() {
         debug runstep "executing pre-hook for ${func}"
         if [ "${autoresume}" = "yes" ]; then
             autoresume_runstep pre_"${func}" || pre_"${func}" && echo
+        else
+            pre_"${func}" && echo
         fi
     fi
 
     local dofunc=$(eval $(echo echo "\${do_${func}}"))
-    if [ "${skipfunc}" != "yes" ] || [ "${skipfunc}" == "no" ] && [ "${dofunc}"  != "no" ]; then
+    if [ "${skipfunc}" == "yes" ] || [ "${dofunc}" == "no" ]; then
+        debug runstep "SKIPPING step ${func}"
+        echo -e " ${WARN}>>>${NORMAL} ${func} -> skipped"
+        if [ "${autoresume}" = "yes" ]; then
+            autoresume_runstep "${func}" skip
+        fi
+    else
 #        echo -e " ${GOOD}>>>${NORMAL} ${descr}"
         echo -en " ${GOOD}>>>${NORMAL} ${BOLD}${func}${NORMAL}"
         log "${descr}"
@@ -93,12 +101,10 @@ runstep() {
         debug runstep "executing main for ${func}"
         if [ "${autoresume}" = "yes" ]; then
             autoresume_runstep "${func}" || ${func} && echo # <<<
-        fi
-    else
-        debug runstep "SKIPPING step ${func}"
-        echo -e " ${WARN}>>>${NORMAL} ${func} -> skipped"
-        if [ "${autoresume}" = "yes" ]; then
-            autoresume_runstep "${func}" skip
+        else
+            # NOTE no autoresume: run the step directly (autoresume_runstep
+            # only tracks and resumes, it assumes autoresume is on)
+            ${func} && echo
         fi
     fi
 
@@ -107,6 +113,8 @@ runstep() {
         debug runstep "executing post-hook for ${func}"
         if [ "${autoresume}" = "yes" ]; then
             autoresume_runstep post_"${func}" || post_"${func}" && echo
+        else
+            post_"${func}" && echo
         fi
     fi
 }

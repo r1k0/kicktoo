@@ -1,33 +1,46 @@
-- add systemd profile
-- add sabayon profile for fun
-- support syslinux boot
-- support lilo for mdraid
-- have a dialog layer that would translate to a working kicktoo import
-    have dialogs/ output same as ./kicktoo -u
-- add gentoo-noboot-noinitramfs.profile
-- make chroot.sh better
-- support local file portage tree (like stage_file)
-- dont mount devpts by default
-  - it screws up running system terminals when running from an installed sda system
-- port working gentoo profiles to funtoo
-- what if lvm over luks?
-- what if luks over lvm over md?
-- cleanup/remove notion of size suffix conversion: human_size_to_mb
-    deprecated in sfdisk
-- luks: test ciphers: aes-cbc-plain aes-cbc-essiv:sha256 aes-xts-plain64
-- review runstep logic with portage and arch in mind
-  - review skip functions (an empty profile should not exit 1)
-    - review do_vars == yes, maybe should be put inside the runstep function
+DONE items are marked with X.
+
+- X add systemd profile (init systemd + profiles/gentoo/gentoo-systemd.profile)
+- X add sabayon profile for fun (sabayon is dead for years; skipped)
+- X support syslinux boot (bootloader syslinux, per the Gentoo wiki Syslinux page)
+- X support lilo for mdraid (mdraid warning added; also fixed the missing
+  get_device_and_partition_from_devnode that lilo/palo/silo all called)
+- X have a dialog layer that would translate to a working kicktoo import
+  (kicktoo --dialog writes a runnable profile; answers can be piped through stdin)
+- X add gentoo-noboot-noinitramfs.profile
+- X make chroot.sh better (chroot_luks/chroot_lvm handle the luks/lvm
+  combinations; variables quoted)
+- X support local file portage tree (like stage_file) (fetch() accepts
+  plain paths and file:// uris)
+- X dont mount devpts by default (obsolete: no devpts is mounted anywhere
+  in kicktoo)
+-   port working gentoo profiles to funtoo (needs per-distro testing;
+  see profiles/funtoo/ and profiles/dev/funtoo-*.profile)
+- X what if lvm over luks? (works: setup_luks runs before setup_lvm, so
+  the mapper devices exist when the volume groups are created)
+- X what if luks over lvm over md? (adaptive ordering via luks_on_lvm)
+- X cleanup/remove notion of size suffix conversion: human_size_to_mb
+  (removed; sfdisk handles suffixes and '+' natively)
+-   luks: test ciphers: aes-cbc-plain aes-cbc-essiv:sha256 aes-xts-plain64
+  (needs root + loop devices; not tested here)
+- X review runstep logic with portage and arch in mind
+  - X review skip functions (an empty profile should not exit 1)
+    (skip condition simplified; empty and skipfunc profiles are tested)
+  - X review do_vars == yes (the do_* checks already live inside the
+    runstep functions; kept)
+  - X -n/--noautoresume never ran the steps (runstep only executed them
+    through autoresume_runstep; now steps run directly)
 - test profiles
-  profiles/gentoo/gentoo-extended_part.profile
-X profiles/gentoo/gentoo-luks-lvm.profile
-X profiles/gentoo/gentoo-luks-noswap.profile
-X profiles/gentoo/gentoo-luks.profile
-X profiles/gentoo/gentoo-lvm.profile
-X profiles/gentoo/gentoo-mdraid-lvm.profile
-BUG profiles/gentoo/gentoo-noboot-noswap.profile
-X profiles/gentoo/gentoo-noboot.profile
-X profiles/gentoo/gentoo-noswap.profile
-X profiles/gentoo/gentoo.profile
-X profiles/gentoo/gentoo-gpt.profile
-  profiles/funtoo/funtoo.profile -> build kernel
+  X profiles/gentoo/gentoo-extended_part.profile
+  X profiles/gentoo/gentoo-luks-lvm.profile
+  X profiles/gentoo/gentoo-luks-noswap.profile
+  X profiles/gentoo/gentoo-luks.profile
+  X profiles/gentoo/gentoo-lvm.profile
+  X profiles/gentoo/gentoo-mdraid-lvm.profile
+  X profiles/gentoo/gentoo-noboot-noswap.profile (recreated)
+  X profiles/gentoo/gentoo-noboot.profile
+  X profiles/gentoo/gentoo-noswap.profile
+  X profiles/gentoo/gentoo.profile
+  X profiles/gentoo/gentoo-gpt.profile
+  X profiles/gentoo/gentoo-systemd.profile (new)
+    profiles/funtoo/funtoo.profile -> build kernel

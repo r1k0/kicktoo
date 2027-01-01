@@ -1,6 +1,22 @@
 The following is a list of all the valid configuration options with description and valid parameters.
 
 =====================================================
+init - Sets the init system of the installed system.
+       Defaults to openrc. Affects the stage3 variant
+       picked by stage_latest and the init-system
+       specific runsteps: services (systemctl instead
+       of rc-update), networking (systemd-networkd
+       instead of conf.d/net), hostname and keymap
+       (/etc/hostname, /etc/vconsole.conf instead of
+       conf.d/*), timezone (no conf.d/hwclock),
+       machine-id and LUKS (/etc/crypttab instead of
+       conf.d/dmcrypt). Follows the systemd installation
+       path of the Gentoo handbook.
+
+  Usage:
+    init <openrc|systemd>
+
+=====================================================
 geometry - Set the disk geometry for the partitioning.
            Use only if necessary; the kernel provides
            good defaults.
@@ -164,10 +180,20 @@ netmount - Mounts a network filesystem
 bootloader - Specify the bootloader to use (defaults to grub)
 
   Usage:
-    bootloader <bootloader>
+    bootloader <grub|syslinux|lilo|limine|palo|silo>
+
+  Notes:
+    - grub and limine: use grub_install <device> to select the install
+      device; limine additionally needs a vfat /boot partition (the ESP
+      on UEFI) -- see the Gentoo wiki Limine page
+    - syslinux: BIOS systems only; installs the MBR boot sector and
+      SYSLINUX (FAT boot filesystem) or EXTLINUX (ext2/3/4) on the boot
+      partition -- see the Gentoo wiki Syslinux page
+    - lilo: warns when booting from an mdraid array, which needs 0.90
+      metadata (superblock at the start of the disk)
 
   Parameters:
-    bootloader - grub, lilo
+    bootloader - the bootloader package to emerge and configure
 
 ====================================================================
 rootpw - Sets the root password (required if not using rootpw_crypt)
@@ -189,7 +215,9 @@ rootpw_crypt - Sets the root password (required if not using rootpw)
 
 =============================================================
 stage_latest - Determines the latest stage3 uri. Setting this
-               overwrites stage_uri.
+               overwrites stage_uri. The stage3 variant
+               (openrc/systemd) is picked according to the
+               init system set with 'init'.
 
   Usage:
     stage_latest <arch>

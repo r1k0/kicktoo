@@ -12,9 +12,9 @@ Kicktoo is meant to automate the manual steps required to build a Portage based 
 3) Setup network connectivity
 
 4) Download Kicktoo from github.com
-   # git clone git://github.com/r1k0/kicktoo.git
+   # git clone https://github.com/r1k0/kicktoo.git
    or
-   # wget github.com/r1k0/kicktoo/archive/master.zip
+   # wget https://github.com/r1k0/kicktoo/archive/master.zip
 
 #####################
 # Use kicktoo locally
@@ -33,17 +33,25 @@ Usage:
 Options:
     -p, --profile <file>  Run the profile
     -u, --dump            Dump config to stdout
-    -e, --export  <file>  Export set config for import
+    -e, --export  <file>  Export set config to a file for later import
     -i, --import  <file>  Import and run config from export
+    -c, --client  <host>  Act as a client and fetch profiles from a kicktood daemon
+    -o, --chroot          Chroot into an already installed system
+    --close               Unmount devices setup by --chroot
     -r, --removeresume    Clear any previously set resume points
     -n, --noautoresume    Turn off autoresume
     -h, --help            This
     -q, --quiet           Disable verbose and debug
     --nocolor             No color
+    --dialog              Interactively generate a profile and write it out
     --version             Print version
 
 Tip:
     read profiles/config.txt for all profile features and options
+
+Tip:
+    ./kicktoo --dialog asks a few questions and writes a working
+    profile to /tmp/kicktoo-dialog.profile
   #
   # ./kicktoo --profile profiles/gentoo/gentoo.profile
 OR
@@ -67,3 +75,10 @@ OR
   # ./kicktoo --client 192.168.1.69
 
 3) Reboot
+
+######################
+# Run the tests
+######################
+
+  # cd kicktoo
+  # bash tests/run-tests.sh

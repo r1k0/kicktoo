@@ -74,6 +74,16 @@ fetch() {
     uri="$1"
     localfile="$2"
 
+    # a plain path without a protocol is a local file, just like the
+    # one stage_file accepts (symlink it into place)
+    case "${uri}" in
+    *://*) ;;
+    *)
+        fetch_file "${uri}" "${localfile}"
+        return $?
+        ;;
+    esac
+
     protocol=$(get_protocol_from_uri "${uri}")
     debug fetch "protocol is ${protocol}"
 

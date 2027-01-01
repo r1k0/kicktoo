@@ -5,8 +5,9 @@ logfile="/tmp/install.log"
 kernel_builder="genkernel"
 initramfs_builder="genkernel"
 autoresume_root_dir="/tmp/.kicktoo-autoresume"
-#distfiles_url="http://distfiles.gentoo.org"
-distfiles_url="http://gentoo.mirrors.ovh.net/gentoo-distfiles/"
+distfiles_url="https://distfiles.gentoo.org"
+# init system of the installed system: openrc or systemd (see init() in profiles)
+init_system="openrc"
 # all runsteps
 do_partition=no
 do_setup_mdraid=no

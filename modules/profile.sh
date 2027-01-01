@@ -17,11 +17,11 @@ geometry() {
 # Creates a partition
 part() {
     do_partition=yes
-    local drive=$1    # the drive to add this partition (such as hda, sdb, etc.)
-    local minor=$2    # the partition number
-    local type=$3     # type used in fdisk (such as 82/S or 83/L) or 85/E/5 for extended
-    local size=$4     # the size of the partition in whole numbers, '+' or 'n%' for remaining
-    local bootable=$5 # set to "boot" if the partition should be bootable, leave blank for non-bootable
+    local drive=$1          # the drive to add this partition (such as hda, sdb, etc.)
+    local minor=$2          # the partition number
+    local type=$3           # type used in fdisk (such as 82/S or 83/L) or 85/E/5 for extended
+    local size=${4:-}       # the size of the partition in whole numbers, '+' or 'n%' for remaining
+    local bootable=${5:-}   # set to "boot" if the partition should be bootable, leave blank for non-bootable
 
     drive=$(echo "${drive}" | sed -e 's:^/dev/::' -e 's:/:_:g')
     local drive_temp="partitions_${drive}"
@@ -37,11 +37,11 @@ part() {
 # Creates a GPT partition
 gptpart() {
     do_partition=yes
-    local drive=$1    # the drive to add this partition (such as hda, sdb, etc.)
-    local minor=$2    # the partition number. these should be in order
-    local type=$3     # the partition type used in sgdisk (such as 8200 or 8300)
-    local size=$4     # the size of the partition in whole numbers, '+' or 'n%' for remaining
-    local bootable=$5 # set to "boot" if the partition should be bootable, leave blank for non-bootable
+    local drive=$1          # the drive to add this partition (such as hda, sdb, etc.)
+    local minor=$2          # the partition number. these should be in order
+    local type=$3           # the partition type used in sgdisk (such as 8200 or 8300)
+    local size=${4:-}       # the size of the partition in whole numbers, '+' or 'n%' for remaining
+    local bootable=${5:-}   # set to "boot" if the partition should be bootable, leave blank for non-bootable
 
     drive=$(echo "${drive}" | sed -e 's:^/dev/::' -e 's:/:_:g')
     local drive_temp="gptpartitions_${drive}"
@@ -111,7 +111,7 @@ lvm_logvol() {
     local name=$3     # name of logical volume to pass to 'lvcreate'
 
     local tmplogvol="${volgroup}|${size}|${name}"
-    if [ -n "${lvm_logvols}" ]; then
+    if [ -n "${lvm_logvols:-}" ]; then
         lvm_logvols="${lvm_logvols} ${tmplogvol}"
     else
         lvm_logvols="${tmplogvol}"
@@ -137,7 +137,7 @@ luks() {
         local hash="$5"        # sha1 or sha256 (or sha512?)
 
         local tmpluks="${device}:${luks_mapper}:${cipher_name}:${cipher_mode}:${hash}"
-        if [ -n "${luks}" ]; then
+        if [ -n "${luks:-}" ]; then
             luks="${luks} ${tmpluks}"
         else
             luks="${tmpluks}"
@@ -157,13 +157,13 @@ format() {
 
     local tmpformat="${device}:${fs}:${options}"
     if [ "${device:0:11}" = '/dev/mapper' ]; then
-        if [ -n "${format_luks}" ]; then
+        if [ -n "${format_luks:-}" ]; then
             format_luks="${format_luks} ${tmpformat}"
         else
             format_luks="${tmpformat}"
         fi
     else
-        if [ -n "${format}" ]; then
+        if [ -n "${format:-}" ]; then
             format="${format} ${tmpformat}"
         else
             format="${tmpformat}"
@@ -175,15 +175,20 @@ format() {
 # Mounts a filesystem
 mountfs() {
     do_mount_local_partitions=yes
-    local device=$1 # the device to mount (such as /dev/hda2 or /dev/sdb4)
-    local type=$2   # filesystem of device (use auto if you're not sure)
-    local mountpoint=$3
-    local mountopts=$4
+    local device=$1        # the device to mount (such as /dev/hda2 or /dev/sdb4)
+    local type=$2          # filesystem of device (use auto if you're not sure)
+    local mountpoint=${3:-}
+    local mountopts=${4:-}
+
+    # mount and fstab know the filesystem as vfat, not fat16/fat32
+    case "${type}" in
+    fat16 | fat32) type="vfat" ;;
+    esac
 
     [ -z "${mountopts}" ]  && mountopts="defaults"
     [ -z "${mountpoint}" ] && mountpoint="none"
     local tmpmount="${device}:${type}:${mountpoint}:${mountopts}"
-    if [ -n "${localmounts}" ]; then
+    if [ -n "${localmounts:-}" ]; then
         localmounts="${localmounts} ${tmpmount}"
     else
         localmounts="${tmpmount}"
@@ -192,15 +197,15 @@ mountfs() {
 
 # Mounts a network filesystem
 netmount() {
-    do_local_network_partitions=yes
-    local export=$1 # path to the network filesystem (such as 1.2.3.4:/some/export)
-    local type=$2   # network filesystem type (such as nfs, smbfs, cifs, etc.)
-    local mountpoint=$3
-    local mountopts=$4
+    do_mount_network_shares=yes
+    local export=$1        # path to the network filesystem (such as 1.2.3.4:/some/export)
+    local type=$2          # network filesystem type (such as nfs, smbfs, cifs, etc.)
+    local mountpoint=${3:-}
+    local mountopts=${4:-}
 
     [ -z "${mountopts}" ] && mountopts="defaults"
     local tmpnetmount="${export}|${type}|${mountpoint}|${mountopts}"
-    if [ -n "${netmounts}" ]; then
+    if [ -n "${netmounts:-}" ]; then
         netmounts="${netmounts} ${tmpnetmount}"
     else
         netmounts="${tmpnetmount}"
@@ -211,9 +216,9 @@ netmount() {
 bootloader() {
     do_install_bootloader=yes
     do_configure_bootloader=yes
-    local pkg=$1
+    local pkg=${1:-}
     # NOTE default to grub
-    [ -z "$1" ] && pkg=grub
+    [ -z "${pkg}" ] && pkg=grub
 
     bootloader="${pkg}"
 }
@@ -235,7 +240,7 @@ rootpw() {
 
 # Sets the root password (required if not using rootpw)
 rootpw_crypt() {
-    do_root_password=yes
+    do_setup_root_password=yes
     local pass=$1
 
     root_password_hash="${pass}"
@@ -278,18 +283,36 @@ stage_latest() {
         ;;
     esac
     if [ -n "${arch}" ]; then
-        local distfiles_base="${distfiles_url}/releases/${stage_mainarch}/autobuilds"
+        local distfiles_base="${distfiles_url%/}/releases/${stage_mainarch}/autobuilds"
         local latest_stage
-        latest_stage=$(curl -s "${distfiles_base}"/latest-stage3-"${arch}".txt | grep -v "^#" | cut -d" " -f1)
-        [ -z "${latest_stage}" ] && die "Cannot find the relevant stage tarball, use stage_uri in your profile instead"
-        if [ -n "${latest_stage}" ]; then
-            stage_uri="${distfiles_base}/${latest_stage}"
-            do_fetch_stage_tarball=yes
-            do_unpack_stage_tarball=yes
-            do_prepare_chroot=yes
-            do_setup_fstab=yes
-            debug stage_latest "latest stage uri is ${stage_uri}"
+
+        # try the per-arch latest file first
+        latest_stage=$(curl -fsSL "${distfiles_base}/latest-stage3-${arch}.txt" 2>/dev/null |
+            grep -v '^#' | grep -v '^[[:space:]]*$' | cut -d' ' -f1 | head -n 1)
+
+        # Gentoo dropped the plain per-arch latest files and split stage3
+        # into openrc/systemd variants; fall back to latest-stage3.txt and
+        # pick a build matching the selected init system
+        if [ -z "${latest_stage}" ]; then
+            latest_stage=$(curl -fsSL "${distfiles_base}/latest-stage3.txt" 2>/dev/null |
+                grep -v '^#' | grep -v '^[[:space:]]*$' | cut -d' ' -f1 |
+                grep -e "-${init_system:-openrc}-" | head -n 1)
         fi
+
+        [ -z "${latest_stage}" ] &&
+            die "Cannot find the relevant stage tarball, use stage_uri in your profile instead"
+
+        case "${latest_stage}" in
+        *.tar.bz2 | *.tar.gz | *.tar.xz | *.tbz2 | *.tgz | *.txz) ;;
+        *) die "Unexpected latest stage3 entry '${latest_stage}' at ${distfiles_base}" ;;
+        esac
+
+        stage_uri="${distfiles_base}/${latest_stage}"
+        do_fetch_stage_tarball=yes
+        do_unpack_stage_tarball=yes
+        do_prepare_chroot=yes
+        do_setup_fstab=yes
+        debug stage_latest "latest stage uri is ${stage_uri}"
     fi
 }
 
@@ -377,7 +400,7 @@ extra_packages() {
     do_install_extra_packages=yes
     local pkg=$*
 
-    if [ -n "${extra_packages}" ]; then
+    if [ -n "${extra_packages:-}" ]; then
         extra_packages="${extra_packages} ${pkg}"
     else
         extra_packages="${pkg}"
@@ -527,7 +550,7 @@ rcadd() {
     local runlevel=$2
 
     local tmprcadd="${service}|${runlevel}"
-    if [ -n "${services_add}" ]; then
+    if [ -n "${services_add:-}" ]; then
         services_add="${services_add} ${tmprcadd}"
     else
         services_add="${tmprcadd}"
@@ -539,7 +562,7 @@ rcdel() {
     local runlevel=$2
 
     local tmprcdel="${service}|${runlevel}"
-    if [ -n "${services_del}" ]; then
+    if [ -n "${services_del:-}" ]; then
         services_del="${services_del} ${tmprcdel}"
     else
         services_del="${tmprcdel}"
@@ -553,7 +576,7 @@ net() {
     local gateway=$3
 
     local tmpnet="${device}|${ipdhcp}|${gateway}"
-    if [ -n "${net_devices}" ]; then
+    if [ -n "${net_devices:-}" ]; then
         net_devices="${net_devices} ${tmpnet}"
     else
         net_devices="${tmpnet}"
@@ -570,6 +593,29 @@ skip() {
     local func=$1
 
     eval "skip_${func}=yes"
+}
+
+# Select the init system of the installed system: openrc (default) or systemd.
+# Following the Gentoo handbook systemd path, this controls:
+#   - the stage3 variant picked by stage_latest (openrc/systemd builds)
+#   - services: rc-update vs systemctl enable/disable
+#   - networking: conf.d/net + net.lo vs systemd-networkd .network files
+#   - hostname/keymap: conf.d/* vs /etc/hostname and /etc/vconsole.conf
+#   - timezone: conf.d/hwclock vs /etc/timezone only
+#   - luks: conf.d/dmcrypt vs /etc/crypttab
+init() {
+    local system=${1:-}
+
+    case "${system}" in
+    openrc | systemd)
+        init_system="${system}"
+        ;;
+    *)
+        die "init: unknown init system '${system}', use openrc or systemd"
+        ;;
+    esac
+
+    debug init "init_system is ${init_system}"
 }
 
 # Enable the use of linux32 for doing 32ul installs on 64-bit boxes

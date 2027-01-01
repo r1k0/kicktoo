@@ -36,11 +36,9 @@ partition() {
                 newsize="${device_size}"
                 inputsize=""
             else
-                size_devicesize="$(human_size_to_mb "${size}" "${device_size}")"
-                newsize="$(echo "${size_devicesize}" | cut -d '|' -f1)"
-                [ "${newsize}" == "-1" ] && die "Could not translate size '${size}' to a usable value"
-                device_size="$(echo "${size_devicesize}" | cut -d '|' -f2)"
-                inputsize="${newsize}"
+                # NOTE sfdisk handles size suffixes (and '+') natively;
+                # the old human_size_to_mb conversion was a pass-through
+                inputsize="${size}"
             fi
             [ -n "${bootable}" ] && bootable="*"
 
@@ -146,6 +144,20 @@ setup_mdraid() {
             spawn "mdadm --assemble /dev/${array} --run ${devices}" || die "Could not activate mdraid array ${array}"
         done
     fi
+}
+
+# true when a LUKS device sits on an LVM volume (/dev/mapper/*), which
+# requires the setup_lvm runstep to run before setup_luks. LVM on top of
+# LUKS devices needs no reordering: setup_luks runs before setup_lvm by
+# default, so the mapper devices exist when the volume groups are created.
+luks_on_lvm() {
+    local device
+    for device in ${luks:-}; do
+        case "$(echo "${device}" | cut -d: -f1)" in
+        /dev/mapper/*) return 0 ;;
+        esac
+    done
+    return 1
 }
 
 setup_lvm() {
@@ -370,8 +382,8 @@ mount_network_shares() {
     if [ -n "${netmounts}" ]; then
         for mount in ${netmounts}; do
             debug mount_network_shares "mount is ${mount}"
-            local export ntype mountpoint mountopts
-            export=$(echo "${mount}" | cut -d '|' -f1)
+            local netexport ntype mountpoint mountopts
+            netexport=$(echo "${mount}" | cut -d '|' -f1)
             ntype=$(echo "${mount}" | cut -d '|' -f2)
             mountpoint=$(echo "${mount}" | cut -d '|' -f3)
             mountopts=$(echo "${mount}" | cut -d '|' -f4)
@@ -380,7 +392,7 @@ mount_network_shares() {
             nfs)
                 spawn "/etc/init.d/nfsmount start"
                 mkdir -p "${chroot_dir}""${mountpoint}"
-                spawn "mount -t nfs ${mountopts} ${export} ${chroot_dir}${mountpoint}" || die "Could not mount ${ntype}/${export}"
+                spawn "mount -t nfs ${mountopts} ${netexport} ${chroot_dir}${mountpoint}" || die "Could not mount ${ntype}/${netexport}"
                 ;;
             *)
                 warn "mounting ${ntype} is not currently supported"
@@ -448,6 +460,12 @@ prepare_chroot() {
     debug prepare_chroot "bind-mounting /sys"
     [ -d "${chroot_dir}"/sys ] || mkdir "${chroot_dir}"/sys
     spawn "mount -o bind /sys ${chroot_dir}/sys" || die "Could not bind-mount /sys"
+
+    # Gentoo handbook (systemd path): systemd needs a machine-id
+    if [ "${init_system}" == "systemd" ]; then
+        debug prepare_chroot "setting up systemd machine-id"
+        spawn_chroot "systemd-machine-id-setup" || die "Could not set up systemd machine-id"
+    fi
 }
 
 setup_fstab() {
@@ -495,10 +513,32 @@ create_mdadmconf() {
 create_dmcrypt() {
     [ "$(eval $(echo echo "\${do_${FUNCNAME}}"))" == "yes" ] || return
 
+    local device devicetmp luks_mapper cipher_name lukscmd=""
+    if [ "${init_system}" == "systemd" ]; then
+        # Gentoo handbook (systemd path): the initramfs unlocks luks
+        # devices listed in /etc/crypttab
+        debug create_dmcrypt "writing to /etc/crypttab"
+        for device in ${luks:-}; do
+            devicetmp=$(echo "${device}"   | cut -d: -f1)
+            luks_mapper=$(echo "${device}" | cut -d: -f2)
+            case ${luks_mapper} in
+            swap)
+                echo "${luks_mapper} UUID=$(get_uuid "${devicetmp}") /dev/urandom swap" >>"${chroot_dir}"/etc/crypttab
+                ;;
+            *)
+                echo "${luks_mapper} UUID=$(get_uuid "${devicetmp}")" >>"${chroot_dir}"/etc/crypttab
+                if [ -n "${luks_key:-}" ]; then
+                    warn "key file LUKS with systemd: pass the key file '${luks_key}' in /etc/crypttab manually"
+                fi
+                ;;
+            esac
+        done
+        return
+    fi
+
     debug create_dmcrypt "writing to /etc/conf.d/dmcrypt"
-    for device in ${luks}; do
+    for device in ${luks:-}; do
         debug setup_luks "LUKSifying ${device}"
-        local devicetmp luks_mapper cipher_name lukscmd=""
         devicetmp=$(echo "${device}"   | cut -d: -f1)
         luks_mapper=$(echo "${device}" | cut -d: -f2)
         cipher_name=$(echo "${device}" | cut -d: -f3)
@@ -516,8 +556,8 @@ EOF
             cat >>"${chroot_dir}"/etc/conf.d/dmcrypt <<EOF
 target=${luks_mapper}
 source=${devicetmp}
-remdev=/dev/disk/by-uuid/$(get_uuid "${luks_remdev}")
-key='${luks_key}'
+remdev=/dev/disk/by-uuid/$(get_uuid "${luks_remdev:-}")
+key='${luks_key:-}'
 
 EOF
             ;;
@@ -764,25 +804,65 @@ setup_network_post() {
     [ "$(eval $(echo echo "\${do_${FUNCNAME}}"))" == "yes" ] || return
 
     debug setup_network_post "configuring network: ${net_devices}"
-    if [ -n "${net_devices}" ]; then
-        for net_device in ${net_devices}; do
-            local device ipdhcp gateway
-            device="$(echo "${net_device}"  | cut -d '|' -f1)"
-            ipdhcp="$(echo "${net_device}"  | cut -d '|' -f2 | tr '[:upper:]' '[:lower:]')"
-            gateway="$(echo "${net_device}" | cut -d '|' -f3)"
-            case "${ipdhcp}" in
-            "dhcp" | "noop" | "null" | "apipa")
-                echo "config_${device}=( \"${ipdhcp}\" )" >>"${chroot_dir}"/etc/conf.d/net
-                ;;
-            *)
-                echo -e "config_${device}=( \"${ipdhcp}\" )\nroutes_${device}=( \"default via ${gateway}\" )" >>"${chroot_dir}"/etc/conf.d/net
-                ;;
-            esac
-            if [ ! -e "${chroot_dir}/etc/init.d/net.${device}" ]; then
-                spawn_chroot "ln -s net.lo /etc/init.d/net.${device}" || die "Could not create symlink for device ${device}"
-            fi
-            spawn_chroot "rc-update add net.${device} default" || die "Could not add net.${device} to the default runlevel"
-        done
+    if [ -n "${net_devices:-}" ]; then
+        if [ "${init_system}" == "systemd" ]; then
+            # Gentoo handbook (systemd path): systemd-networkd .network files;
+            # use a number below 70 so machine-specific config is not
+            # overridden by systemd-provided files
+            mkdir -p "${chroot_dir}"/etc/systemd/network
+            local net_device device ipdhcp gateway networkfile
+            for net_device in ${net_devices}; do
+                device="$(echo "${net_device}"  | cut -d '|' -f1)"
+                ipdhcp="$(echo "${net_device}"  | cut -d '|' -f2 | tr '[:upper:]' '[:lower:]')"
+                gateway="$(echo "${net_device}" | cut -d '|' -f3)"
+                networkfile="${chroot_dir}/etc/systemd/network/20-${device}.network"
+                debug setup_network_post "writing systemd network config ${networkfile}"
+                {
+                    echo "[Match]"
+                    echo "Name=${device}"
+                    echo ""
+                    echo "[Network]"
+                    case "${ipdhcp}" in
+                    dhcp | apipa)
+                        echo "DHCP=yes"
+                        ;;
+                    noop | null)
+                        # no address configuration requested
+                        ;;
+                    *)
+                        # static address; systemd wants CIDR notation,
+                        # assume a /24 netmask when none is given
+                        case "${ipdhcp}" in
+                        */*) echo "Address=${ipdhcp}" ;;
+                        *)   echo "Address=${ipdhcp}/24" ;;
+                        esac
+                        [ -n "${gateway}" ] && echo "Gateway=${gateway}"
+                        ;;
+                    esac
+                } >"${networkfile}"
+            done
+            spawn_chroot "systemctl enable systemd-networkd.service" ||
+                die "Could not enable systemd-networkd.service"
+        else
+            for net_device in ${net_devices}; do
+                local device ipdhcp gateway
+                device="$(echo "${net_device}"  | cut -d '|' -f1)"
+                ipdhcp="$(echo "${net_device}"  | cut -d '|' -f2 | tr '[:upper:]' '[:lower:]')"
+                gateway="$(echo "${net_device}" | cut -d '|' -f3)"
+                case "${ipdhcp}" in
+                "dhcp" | "noop" | "null" | "apipa")
+                    echo "config_${device}=( \"${ipdhcp}\" )" >>"${chroot_dir}"/etc/conf.d/net
+                    ;;
+                *)
+                    echo -e "config_${device}=( \"${ipdhcp}\" )\nroutes_${device}=( \"default via ${gateway}\" )" >>"${chroot_dir}"/etc/conf.d/net
+                    ;;
+                esac
+                if [ ! -e "${chroot_dir}/etc/init.d/net.${device}" ]; then
+                    spawn_chroot "ln -s net.lo /etc/init.d/net.${device}" || die "Could not create symlink for device ${device}"
+                fi
+                spawn_chroot "rc-update add net.${device} default" || die "Could not add net.${device} to the default runlevel"
+            done
+        fi
     fi
 }
 
@@ -807,7 +887,13 @@ setup_timezone() {
     [ "$(eval $(echo echo "\${do_${FUNCNAME}}"))" == "yes" ] || return
 
     debug setup_timezone "Setting timezone: ${timezone}"
-    spawn "sed -i -n -e 's:clock=\".*\":clock=\"${timezone}\":' ${chroot_dir}/etc/conf.d/hwclock" || die "Could not adjust clock config in /etc/conf.d/hwclock"
+    if [ "${init_system}" == "systemd" ]; then
+        # systemd (timedated) reads /etc/timezone and /etc/localtime;
+        # there is no conf.d/hwclock equivalent to adjust
+        debug setup_timezone "systemd: skipping /etc/conf.d/hwclock"
+    else
+        spawn "sed -i -n -e 's:clock=\".*\":clock=\"${timezone}\":' ${chroot_dir}/etc/conf.d/hwclock" || die "Could not adjust clock config in /etc/conf.d/hwclock"
+    fi
     spawn "echo \"${timezone}\" > ${chroot_dir}/etc/timezone" || die "Could not set timezone in /etc/timezone"
     spawn "cp ${chroot_dir}/usr/share/zoneinfo/${timezone} ${chroot_dir}/etc/localtime" || die "Could not set timezone in /etc/localtime"
 }
@@ -815,15 +901,27 @@ setup_timezone() {
 setup_keymap() {
     [ "$(eval $(echo echo "\${do_${FUNCNAME}}"))" == "yes" ] || return
 
-    debug setup_keymap "Setting keymap=${keymap} to /etc/conf.d/keymaps"
-    spawn "/bin/sed -i 's:keymap=\"us\":keymap=\"${keymap}\":' ${chroot_dir}/etc/conf.d/keymaps" || die "Could not adjust keymap config in /etc/conf.d/keymaps"
+    debug setup_keymap "Setting keymap=${keymap}"
+    if [ "${init_system}" == "systemd" ]; then
+        # Gentoo handbook (systemd path): /etc/vconsole.conf
+        debug setup_keymap "writing /etc/vconsole.conf"
+        echo "KEYMAP=${keymap}" >"${chroot_dir}"/etc/vconsole.conf
+    else
+        spawn "/bin/sed -i 's:keymap=\"us\":keymap=\"${keymap}\":' ${chroot_dir}/etc/conf.d/keymaps" || die "Could not adjust keymap config in /etc/conf.d/keymaps"
+    fi
 }
 
 setup_host() {
     [ "$(eval $(echo echo "\${do_${FUNCNAME}}"))" == "yes" ] || return
 
-    debug setup_host "Setting hostname=${hostname} to /etc/conf.d/hostname"
-    spawn "/bin/sed -i 's:hostname=\"localhost\":hostname=\"${hostname}\":' ${chroot_dir}/etc/conf.d/hostname" || die "Could not adjust hostname config in /etc/conf.d/hostname"
+    debug setup_host "Setting hostname=${hostname}"
+    if [ "${init_system}" == "systemd" ]; then
+        # Gentoo handbook: echo hostname > /etc/hostname
+        debug setup_host "writing /etc/hostname"
+        echo "${hostname}" >"${chroot_dir}"/etc/hostname
+    else
+        spawn "/bin/sed -i 's:hostname=\"localhost\":hostname=\"${hostname}\":' ${chroot_dir}/etc/conf.d/hostname" || die "Could not adjust hostname config in /etc/conf.d/hostname"
+    fi
 }
 
 setup_domain() {
@@ -832,8 +930,8 @@ setup_domain() {
     debug setup_domain "Setting domain.name=${domain_name} to /etc/hosts"
     cat >"${chroot_dir}"/etc/hosts <<EOF
 # IPv4 and IPv6 localhost aliases
-127.0.0.1     ${hostname}.${domain_name} ${hostname} localhost.localdomain locahost
-::1           localhost.localdoman localhost
+127.0.0.1     ${hostname}.${domain_name} ${hostname} localhost.localdomain localhost
+::1           localhost.localdomain localhost
 
 # Other Networks and Hosts
 EOF
@@ -887,19 +985,36 @@ add_and_remove_services() {
 
     debug add_and_remove_services "configuring startup services"
     local service runlevel
-    if [ -n "${services_add}" ]; then
-        for service_add in ${services_add}; do
-            service="$(echo "${service_add}"  | cut -d '|' -f1)"
-            runlevel="$(echo "${service_add}" | cut -d '|' -f2)"
-            spawn_chroot "rc-update add ${service} ${runlevel}" || die "Could not add service ${service} to the ${runlevel} runlevel"
-        done
-    fi
-    if [ -n "${services_del}" ]; then
-        for service_del in ${services_del}; do
-            service="$(echo "${service_del}"  | cut -d '|' -f1)"
-            runlevel="$(echo "${service_del}" | cut -d '|' -f2)"
-            spawn_chroot "rc-update del ${service} ${runlevel}"
-        done
+    if [ "${init_system}" == "systemd" ]; then
+        # systemd has no runlevels; rcadd/rcdel runlevels are ignored
+        # and services are enabled/disabled with systemctl
+        if [ -n "${services_add:-}" ]; then
+            for service_add in ${services_add}; do
+                service="$(echo "${service_add}"  | cut -d '|' -f1)"
+                spawn_chroot "systemctl enable ${service}" || die "Could not enable service ${service}"
+            done
+        fi
+        if [ -n "${services_del:-}" ]; then
+            for service_del in ${services_del}; do
+                service="$(echo "${service_del}"  | cut -d '|' -f1)"
+                spawn_chroot "systemctl disable ${service}"
+            done
+        fi
+    else
+        if [ -n "${services_add:-}" ]; then
+            for service_add in ${services_add}; do
+                service="$(echo "${service_add}"  | cut -d '|' -f1)"
+                runlevel="$(echo "${service_add}" | cut -d '|' -f2)"
+                spawn_chroot "rc-update add ${service} ${runlevel}" || die "Could not add service ${service} to the ${runlevel} runlevel"
+            done
+        fi
+        if [ -n "${services_del:-}" ]; then
+            for service_del in ${services_del}; do
+                service="$(echo "${service_del}"  | cut -d '|' -f1)"
+                runlevel="$(echo "${service_del}" | cut -d '|' -f2)"
+                spawn_chroot "rc-update del ${service} ${runlevel}"
+            done
+        fi
     fi
 }
 

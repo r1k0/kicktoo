@@ -21,11 +21,6 @@ nocolor="no"
 # don't trap SIGTERM or trap_cleanup will run on successful installs
 trap "trap_cleanup" SIGHUP SIGINT SIGQUIT SIGILL SIGABRT SIGSEGV SIGPIPE
 
-if [ "$(whoami)" != "root" ]; then
-    echo "You must be root"
-    exit 1
-fi
-
 has() {
     if hash "$1" &>/dev/null; then
         true
@@ -63,13 +58,17 @@ Usage:
 Options:
     -p, --profile <file>  Run the profile
     -u, --dump            Dump config to stdout
+    -e, --export  <file>  Export set config to a file for later import
     -i, --import  <file>  Import and run config from export
     -c, --client  <host>  Act as a client and fetch profiles from a kicktood daemon
+    -o, --chroot          Chroot into an already installed system
+    --close               Unmount devices setup by --chroot
     -r, --removeresume    Clear any previously set resume points
     -n, --noautoresume    Turn off autoresume
     -h, --help            This
     -q, --quiet           Disable verbose and debug
     --nocolor             No color
+    --dialog              Interactively generate a profile and write it out
     --version             Print version
 
 Tip:
@@ -135,6 +134,14 @@ while [ ${#} -gt 0 ]; do
             exit 1
         }
         ;;
+    -e | --export)
+        export_set="yes"
+        export_file=${1}
+        [ -n "${export_file}" ] || {
+            echo "--export needs a file name"
+            exit 1
+        }
+        ;;
     -c|--client)
         server=${1}
         shift
@@ -171,6 +178,9 @@ while [ ${#} -gt 0 ]; do
         debug="no"
         dump_conf="yes"
         ;;
+    --dialog)
+        dialogme="yes"
+        ;;
     -*)
         usage "You have specified an invalid option: ${a}"
         exit 1
@@ -178,6 +188,12 @@ while [ ${#} -gt 0 ]; do
     esac
     unset a
 done
+
+# actual installation needs root; --help/--version/--dump/--export/--dialog do not
+if [ "${dump_conf}" != "yes" ] && [ "${export_set}" != "yes" ] && [ "${dialogme}" != "yes" ] && [ "$(id -u)" -ne 0 ]; then
+    echo "You must be root"
+    exit 1
+fi
 
 # import modules
 for i in output \
@@ -199,31 +215,6 @@ if [ "${nocolor}" == "yes" ]; then
     # shellcheck disable=SC2034
     GOOD='' WARN='' BAD='' HILITE='' BRACKET='' NORMAL=''
 fi
-
-# check for required programs on livecd
-for a in bash \
-    curl      \
-    parted    \
-    sfdisk    \
-    fdisk     \
-    grep      \
-    shred     \
-    egrep     \
-    mount     \
-    swapoff   \
-    swapon    \
-    mke2fs    \
-    wget      \
-    chroot    \
-    tar       \
-    whoami    \
-    hostname  \
-    hdparm    \
-    awk       \
-    blkid; do
-    has "${a}"
-done
-unset a
 
 # load default vars
 source ${sourcedir}/defaults
@@ -253,7 +244,7 @@ if [ -n "${server}" ]; then
 fi
 
 # set profile name
-profile_name="$(get_filename_from_uri "${profile}" | sed 's/.profile//g')" #> /dev/null 2>&1)"
+profile_name="$(get_filename_from_uri "${profile}" | sed 's/\.profile$//')"
 debug main "profile_name is: '${profile_name}'"
 
 # set autoresume vars
@@ -288,9 +279,20 @@ if [ "${dump_conf}" == "yes" ]; then
     dump_config
 fi
 
-#if [ "${export_set}" == "yes" ]; then
-#    export_profile
-#fi
+# export config to a file and exit (dump_config exits with 0)
+if [ "${export_set}" == "yes" ]; then
+    notify "Exporting config to '${export_file}'"
+    { [ -w "${export_file}" ] || [ -w "$(dirname "${export_file}")" ]; } ||
+        die "Cannot write to '${export_file}'"
+    dump_config >"${export_file}"
+fi
+
+# interactive profile generation
+if [ "${dialogme}" == "yes" ]; then
+    import dialog
+    run_dialog
+    exit $?
+fi
 
 ! touch "${logfile}" 2>/dev/null && {
     error "Logfile is not writeable!"
@@ -307,7 +309,8 @@ fi
 [ "${do_lvm}"  == "yes" ] && has "pvcreate"
 [ "${do_luks}" == "yes" ] && has "cryptsetup"
 if [ -n "${profile}" ]; then
-    grep -q xz "${profile}"      && has "unxz"
+    # stage_latest now pulls .tar.xz stage3 tarballs from distfiles.gentoo.org
+    grep -q -e xz -e stage_latest "${profile}" && has "unxz"
     grep -q gptpart "${profile}" && has "sgdisk"
 fi
 
@@ -322,6 +325,32 @@ if [ "${closeme}" == "yes" ]; then
     chroot_dir="/mnt/chroot" cleanup
     exit $?
 fi
+
+# check for programs needed for the actual install run
+# (--dump/--export/--chroot/--close exit earlier and don't need them)
+for a in bash \
+    curl      \
+    parted    \
+    sfdisk    \
+    fdisk     \
+    grep      \
+    shred     \
+    egrep     \
+    mount     \
+    swapoff   \
+    swapon    \
+    mke2fs    \
+    wget      \
+    chroot    \
+    tar       \
+    whoami    \
+    hostname  \
+    hdparm    \
+    awk       \
+    blkid; do
+    has "${a}"
+done
+unset a
 
 # match emerge's verbosity to kicktoo's
 [ "${verbose}" == "yes" ] && [ "${debug}"   == "no"  ] && emerge_global_opts+=" -qv"
@@ -354,8 +383,17 @@ runstep run_pre_install_script    "Running pre-install script if any"
 
 runstep partition                 "Partitioning"
 runstep setup_mdraid              "Setting up RAID arrays"
-runstep setup_luks                "Setting up LUKS devices"
-runstep setup_lvm                 "Setting up LVM volumes"
+# order LVM and LUKS by their dependency (see luks_on_lvm in runsteps.sh):
+# LUKS on top of LVM volumes needs LVM first; LVM on top of LUKS devices
+# works with the default order (LUKS first, mapper devices exist by the
+# time the volume groups are created)
+if luks_on_lvm; then
+    runstep setup_lvm             "Setting up LVM volumes"
+    runstep setup_luks            "Setting up LUKS devices"
+else
+    runstep setup_luks            "Setting up LUKS devices"
+    runstep setup_lvm             "Setting up LVM volumes"
+fi
 runstep format_devices            "Formatting devices"
 runstep format_devices_luks       "Formatting LUKS devices"
 runstep mount_local_partitions    "Mounting local partitions"

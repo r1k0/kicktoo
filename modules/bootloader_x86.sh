@@ -41,6 +41,16 @@ configure_bootloader_lilo() {
     boot="$(echo "${boot_root}" | cut -d '|' -f1)"
     boot_device="$(get_device_and_partition_from_devnode "${boot}" | cut -d '|' -f1)"
     root="$(echo "${boot_root}" | cut -d '|' -f2)"
+
+    # mdraid: lilo can only boot arrays whose superblock sits at the
+    # start of the disk (md 0.90 metadata); modern mdadm defaults to
+    # 1.2 (superblock at the end), which bootloaders cannot find
+    case "${boot_device}${root}" in
+    */dev/md*)
+        warn "booting lilo from an mdraid array: make sure it uses 0.90 metadata (mdadm --create --metadata=0.90 ...), 1.2 superblocks at the end of the disk are not bootable by lilo"
+        ;;
+    esac
+
     kernel_initrd="$(get_kernel_and_initrd)"
     echo -e "boot=${boot_device}" >"${chroot_dir}"/etc/lilo.conf
     echo -e "prompt" >>"${chroot_dir}"/etc/lilo.conf
