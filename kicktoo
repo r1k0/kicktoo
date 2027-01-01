@@ -73,6 +73,12 @@ Options:
 
 Tip:
     read profiles/config.txt for all profile features and options
+  #
+  # $0 --profile profiles/gentoo/gentoo.profile
+OR
+  # $0 --dump --profile profiles/gentoo/gentoo.profile
+  # $0 --export /tmp/myconf --profile profiles/gentoo/gentoo.profile
+  # $0 --import /tmp/myconf
 
 EOF
 }
