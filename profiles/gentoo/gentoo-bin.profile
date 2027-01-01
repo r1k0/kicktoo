@@ -21,11 +21,16 @@ tree_type   snapshot    http://gentoo.mirrors.ovh.net/gentoo-distfiles/snapshots
 # (nothing gets compiled locally)
 emerge_global_opts="--usepkgonly --autounmask --autounmask-keep-masks --autounmask-unrestricted-atoms --autounmask-write --autounmask-continue=y"
 
-# prebuilt kernel: emerge installs /boot/vmlinuz itself, the engine skips
-# the kernel build; genkernel still builds the initramfs (the bin package
-# ships none)
+# the binhost carries no binary package for genkernel or gentoo-kernel-bin
+# (both 404 on releases/.../binpackages), so for a binaries-only install:
+#  - genkernel's install is skipped (nothing is compiled)
+#  - gentoo-kernel-bin is emerged from its ebuild by pre_build_kernel below:
+#    the ebuild fetches a prebuilt kernel image, so nothing compiles, and
+#    the engine then skips the kernel build
+#  - the initramfs is built with dracut, which the binhost does carry
+skip install_kernel_builder
 kernel_sources          gentoo-kernel-bin
-initramfs_builder
+initramfs_builder       dracut
 genkernel_kernel_opts    --loglevel=5
 genkernel_initramfs_opts --loglevel=5
 
@@ -44,6 +49,22 @@ extra_packages          net-misc/dhcpcd # syslog-ng vim openssh
 pre_install_kernel_builder() {
     # NOTE distfiles.gentoo.org is overloaded
     spawn_chroot "echo GENTOO_MIRRORS=\"http://gentoo.mirrors.ovh.net/gentoo-distfiles/\" >> /etc/portage/make.conf"
+}
+
+# gentoo-kernel-bin has no binary package on the binhost: emerge it here
+# with --usepkg so its ebuild runs and fetches a prebuilt kernel image (no
+# compilation). build_kernel then finds it installed and skips the build.
+pre_build_kernel() {
+    spawn_chroot "emerge --usepkg ${kernel_sources}" || die "Could not emerge ${kernel_sources}"
+}
+
+# dracut needs the kernel version: detect the installed one so the
+# initramfs matches the kernel kicktoo's bootloader will pick up
+pre_build_initramfs() {
+    local kver
+    kver=$(ls "${chroot_dir}/lib/modules" 2>/dev/null | grep -vE '^(build|modules|source)$' | head -1)
+    [ -n "${kver}" ] || die "Could not determine installed kernel version for dracut"
+    dracut_initramfs_opts="--kver ${kver} /boot/initramfs-${kver}.img"
 }
 
 # point portage at the Gentoo binhost (per-arch) and let it fetch and use
