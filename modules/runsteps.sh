@@ -731,6 +731,15 @@ build_kernel() {
     check_emerge_installed_pkg "${kernel_sources}" ||
         spawn_chroot "emerge ${emerge_global_opts} ${kernel_sources}" || die "Could not emerge kernel sources"
 
+    # prebuilt kernel packages (e.g. sys-kernel/gentoo-kernel-bin) install
+    # the kernel image to /boot during the merge - there is nothing to
+    # compile, so the kernel builder must not run. Such packages do not
+    # ship an initramfs; the initramfs step still builds it.
+    if ls "${chroot_dir}"/boot/vmlinuz* >/dev/null 2>&1; then
+        debug build_kernel "prebuilt kernel '${kernel_sources}' installed to /boot - skipping build"
+        return 0
+    fi
+
     # the ebuild only creates the /usr/src/linux symlink with USE=symlink
     # (K_SYMLINK>0), which is not in the default USE set - genkernel/kigen
     # die on a missing tree, so verify and fix it up before handing over
