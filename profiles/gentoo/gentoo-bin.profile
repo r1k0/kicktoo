@@ -17,9 +17,11 @@ tree_type   snapshot    http://gentoo.mirrors.ovh.net/gentoo-distfiles/snapshots
 
 # binaries-only install: every emerge in the engine goes through
 # emerge_global_opts, so --usepkgonly makes all merges install binary
-# packages from the binhost and fail when no suitable binary exists
-# (nothing gets compiled locally)
-emerge_global_opts="--usepkgonly --autounmask --autounmask-keep-masks --autounmask-unrestricted-atoms --autounmask-write --autounmask-continue=y"
+# packages from the binhost. --binpkg-respect-use=n keeps portage from
+# ignoring a binpkg over a USE difference (e.g. the binhost builds
+# installkernel with systemd while this openrc profile does not), so the
+# binary is still used instead of falling back to source.
+emerge_global_opts="--usepkgonly --binpkg-respect-use=n --autounmask --autounmask-keep-masks --autounmask-unrestricted-atoms --autounmask-write --autounmask-continue=y"
 
 # the binhost carries no binary package for genkernel or gentoo-kernel-bin
 # (both 404 on releases/.../binpackages), so for a binaries-only install:
@@ -53,9 +55,11 @@ pre_install_kernel_builder() {
 
 # gentoo-kernel-bin has no binary package on the binhost: emerge it here
 # with --usepkg so its ebuild runs and fetches a prebuilt kernel image (no
-# compilation). build_kernel then finds it installed and skips the build.
+# compilation). --binpkg-respect-use=n keeps its installkernel dependency on
+# the binpkg despite the systemd/openrc USE difference. build_kernel then
+# finds it installed and skips the build.
 pre_build_kernel() {
-    spawn_chroot "emerge --usepkg ${kernel_sources}" || die "Could not emerge ${kernel_sources}"
+    spawn_chroot "emerge --usepkg --binpkg-respect-use=n --autounmask --autounmask-write --autounmask-continue=y ${kernel_sources}" || die "Could not emerge ${kernel_sources}"
 }
 
 # dracut needs the kernel version: detect the installed one so the
@@ -72,6 +76,13 @@ pre_build_initramfs() {
 # binaries-only. Written right after the stage3 is unpacked, before the
 # first emerge of the run.
 post_unpack_stage_tarball() {
+    # gentoo-kernel-bin turns on the initramfs USE by default (kernel-install
+    # eclass IUSE="+initramfs"), which makes it generate its own initramfs via
+    # installkernel[dracut] and drag in that USE mismatch. kicktoo builds the
+    # initramfs itself (dracut above), so switch the package's initramfs USE
+    # off - it then only provides the kernel.
+    spawn_chroot "mkdir -p /etc/portage/package.use && echo 'sys-kernel/gentoo-kernel-bin -initramfs' > /etc/portage/package.use/kicktoo"
+
     local binhost_uri
     case "${arch}" in
         amd64) binhost_uri="https://distfiles.gentoo.org/releases/amd64/binpackages/23.0/x86-64/" ;;
