@@ -83,7 +83,7 @@ OR
 
 Post open/close:
   # $0 -o -p profiles/gentoo/gentoo.profile
-  # $0 --close
+  # $0 --close profiles/gentoo/gentoo.profile
 
 EOF
 }
