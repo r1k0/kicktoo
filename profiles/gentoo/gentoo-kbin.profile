@@ -16,7 +16,7 @@ mountfs /dev/sda3 ext4 / noatime
 tree_type   snapshot    http://gentoo.mirrors.ovh.net/gentoo-distfiles/snapshots/portage-latest.tar.bz2
 
 kernel_sources           gentoo-kernel-bin
-initramfs_builder
+initramfs_builder genkernel
 genkernel_kernel_opts    --loglevel=5
 genkernel_initramfs_opts --loglevel=5
 

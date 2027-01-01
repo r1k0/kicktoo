@@ -35,18 +35,8 @@ run_dialog() {
     keymap=$(ask "Keymap" "us")
     timezone=$(ask "Timezone" "UTC")
     root_password=$(ask "Root password" "changeme")
-    bootloader=$(ask "Bootloader (grub/syslinux/lilo/limine)" "grub")
+    bootloader=$(ask "Bootloader (grub/syslinux/lilo)" "grub")
     kernel=$(ask "Kernel sources" "gentoo-sources")
-
-    # limine reads its own files, the config and the kernel from a vfat
-    # partition (the ESP on UEFI); any other bootloader can use ext2
-    local boot_fs="ext2" boot_type="83"
-    case "${bootloader}" in
-    limine)
-        boot_fs="vfat"
-        boot_type="ef"
-        ;;
-    esac
 
     dialog_profile="/tmp/kicktoo-dialog.profile"
 
@@ -58,7 +48,7 @@ run_dialog() {
         echo ""
         echo "init ${init}"
         echo ""
-        echo "part ${disk} 1 ${boot_type} ${boot_size}"
+        echo "part ${disk} 1 83 ${boot_size}"
         if [ -n "${swap_size}" ]; then
             echo "part ${disk} 2 82 ${swap_size}"
             echo "part ${disk} 3 83 +"
@@ -66,7 +56,7 @@ run_dialog() {
             echo "part ${disk} 2 83 +"
         fi
         echo ""
-        echo "format /dev/${disk}1 ${boot_fs}"
+        echo "format /dev/${disk}1 ext2"
         if [ -n "${swap_size}" ]; then
             echo "format /dev/${disk}2 swap"
             echo "format /dev/${disk}3 ${rootfs}"
@@ -74,7 +64,7 @@ run_dialog() {
             echo "format /dev/${disk}2 ${rootfs}"
         fi
         echo ""
-        echo "mountfs /dev/${disk}1 ${boot_fs} /boot"
+        echo "mountfs /dev/${disk}1 ext2 /boot"
         if [ -n "${swap_size}" ]; then
             echo "mountfs /dev/${disk}2 swap"
             echo "mountfs /dev/${disk}3 ${rootfs} / noatime"
@@ -88,16 +78,11 @@ run_dialog() {
         echo "tree_type   snapshot    https://distfiles.gentoo.org/snapshots/portage-latest.tar.bz2"
         echo ""
         echo "kernel_sources          ${kernel}"
-        echo "initramfs_builder"
+        echo "initramfs_builder genkernel"
         echo "genkernel_kernel_opts    --loglevel=5"
         echo "genkernel_initramfs_opts --loglevel=5"
         echo ""
         case "${bootloader}" in
-        limine)
-            # NOTE limine needs a vfat /boot partition (ESP on UEFI);
-            # see the Gentoo wiki Limine page
-            echo "bootloader              limine"
-            ;;
         syslinux | lilo)
             echo "bootloader              ${bootloader}"
             ;;

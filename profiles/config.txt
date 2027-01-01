@@ -180,12 +180,10 @@ netmount - Mounts a network filesystem
 bootloader - Specify the bootloader to use (defaults to grub)
 
   Usage:
-    bootloader <grub|syslinux|lilo|limine|palo|silo>
+    bootloader <grub|syslinux|lilo|palo|silo>
 
   Notes:
-    - grub and limine: use grub_install <device> to select the install
-      device; limine additionally needs a vfat /boot partition (the ESP
-      on UEFI) -- see the Gentoo wiki Limine page
+    - grub: use grub_install <device> to select the install device
     - syslinux: BIOS systems only; installs the MBR boot sector and
       SYSLINUX (FAT boot filesystem) or EXTLINUX (ext2/3/4) on the boot
       partition -- see the Gentoo wiki Syslinux page

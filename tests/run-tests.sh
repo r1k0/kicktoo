@@ -322,31 +322,15 @@ luks_on_lvm
 assert_eq "luks_on_lvm true on mapper devices" "0" "$?"
 unset luks
 
-# configure_bootloader_limine / configure_bootloader_syslinux against a
-# fake chroot; mount is stubbed so check_chroot_fstab stays quiet
+# configure_bootloader_syslinux against a fake chroot; mount is stubbed
+# so check_chroot_fstab stays quiet
 mount() { return 0; }
-mkdir -p "${kt_chroot}"/etc "${kt_chroot}"/usr/share/limine "${kt_chroot}"/usr/share/syslinux
-touch "${kt_chroot}"/usr/share/limine/BOOTX64.EFI "${kt_chroot}"/usr/share/limine/limine-bios.sys
+mkdir -p "${kt_chroot}"/etc "${kt_chroot}"/usr/share/syslinux
 touch "${kt_chroot}"/usr/share/syslinux/mbr.bin "${kt_chroot}"/usr/share/syslinux/gptmbr.bin
 echo "/dev/sda1 /boot ext4 defaults 1 2" >"${kt_chroot}"/etc/fstab
 chroot_dir="${kt_chroot}"
 hostname="testhost"
 localmounts="/dev/sda1:ext4:/boot:defaults /dev/sda3:ext4:/:defaults"
-
-: >"${spawn_log}"
-limine_uefi="yes"
-configure_bootloader_limine
-assert_grep "limine uefi copies the EFI app" "BOOTX64.EFI" "$(cat "${spawn_log}")"
-assert_grep "limine uefi writes limine.conf kernel_path" \
-    "kernel_path: boot\(\):/vmlinuz-6.6.6-gentoo" "$(cat "${kt_chroot}"/boot/limine.conf)"
-assert_grep "limine uefi writes cmdline" \
-    "cmdline: root=/dev/sda3 rw" "$(cat "${kt_chroot}"/boot/limine.conf)"
-
-: >"${spawn_log}"
-limine_uefi="no"
-configure_bootloader_limine
-assert_grep "limine bios copies limine-bios.sys" "limine-bios.sys" "$(cat "${spawn_log}")"
-assert_grep "limine bios installs the MBR" "limine bios-install /dev/sda" "$(cat "${spawn_log}")"
 
 localmounts="/dev/sda1:fat32:/boot:defaults /dev/sda3:ext4:/:defaults"
 : >"${spawn_log}"
@@ -438,44 +422,20 @@ assert_grep "--export writes config file" "# === END VARIABLES ===" "$(cat "${ex
 assert_grep "--export includes profile vars" "Europe/Amsterdam" "$(cat "${export_file}")"
 
 # --dialog generates a working profile from piped answers
-printf 'sda\n100M\n2048M\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\nlimine\ngentoo-sources\n' |
+printf 'sda\n100M\n2048M\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
     ./kicktoo --dialog >/dev/null 2>&1
 dialog_rc=$?
 assert_eq "--dialog exits 0" "0" "${dialog_rc}"
 assert_grep "--dialog writes init system" "init systemd" "$(cat /tmp/kicktoo-dialog.profile)"
-# NOTE that test answers 'limine' for the bootloader, so the boot
-# partition uses the ESP type and vfat filesystem
-assert_grep "--dialog writes partitions" "part sda 1 ef 100M" "$(cat /tmp/kicktoo-dialog.profile)"
-assert_grep "--dialog writes bootloader" "bootloader              limine" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog writes partitions" "part sda 1 83 100M" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog writes bootloader" "bootloader              grub" "$(cat /tmp/kicktoo-dialog.profile)"
 assert_grep "--dialog writes hostname" "hostname                myhost" "$(cat /tmp/kicktoo-dialog.profile)"
 
 # --dialog with empty stdin falls back to all defaults
 printf '\n\n\n\n\n\n\n\n\n\n\n' | ./kicktoo --dialog >/dev/null 2>&1
 assert_grep "--dialog defaults: disk" "part sda 1 83 100M" "$(cat /tmp/kicktoo-dialog.profile)"
 assert_grep "--dialog defaults: bootloader" "bootloader              grub" "$(cat /tmp/kicktoo-dialog.profile)"
-
-# --dialog picks a vfat boot partition for limine (it needs vfat)
-printf 'sda\n512M\n2048M\next4\nsystemd\nmyhost\nus\nUTC\nsecret\nlimine\ngentoo-sources\n' |
-    ./kicktoo --dialog >/dev/null 2>&1
-assert_grep "--dialog limine: ESP type" "part sda 1 ef 512M" "$(cat /tmp/kicktoo-dialog.profile)"
-assert_grep "--dialog limine: vfat boot format" "format /dev/sda1 vfat" "$(cat /tmp/kicktoo-dialog.profile)"
-assert_grep "--dialog limine: vfat boot mount" "mountfs /dev/sda1 vfat /boot" "$(cat /tmp/kicktoo-dialog.profile)"
 rm -f /tmp/kicktoo-dialog.profile
-
-# the limine profile parses and resolves a stage3 (needs network)
-if command -v curl >/dev/null 2>&1 &&
-    curl -fsSL --max-time 20 -o /dev/null "https://distfiles.gentoo.org/releases/amd64/autobuilds/latest-stage3.txt"; then
-    limine_dump=$(./kicktoo --dump --profile profiles/gentoo/gentoo-limine.profile 2>/dev/null)
-    assert_grep "limine profile: bootloader" "bootloader=limine" "${limine_dump}"
-    assert_grep "limine profile: stage3 resolved" \
-        "stage_uri=https://distfiles.gentoo.org/releases/amd64/autobuilds/.+\.tar\.(xz|bz2|gz)" "${limine_dump}"
-    assert_grep "limine profile: vfat boot mount" "/dev/sda1:vfat:/boot" "${limine_dump}"
-
-    limine_kbin_dump=$(./kicktoo --dump --profile profiles/gentoo/gentoo-limine-kbin.profile 2>/dev/null)
-    assert_grep "limine-kbin profile: bootloader" "bootloader=limine" "${limine_kbin_dump}"
-    assert_grep "limine-kbin profile: prebuilt kernel" "kernel_sources=gentoo-kernel-bin" "${limine_kbin_dump}"
-    assert_grep "limine-kbin profile: vfat boot mount" "/dev/sda1:vfat:/boot" "${limine_kbin_dump}"
-fi
 
 rm -f "${tmp_profile}" "${export_file}"
 
