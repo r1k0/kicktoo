@@ -731,6 +731,11 @@ build_kernel() {
     check_emerge_installed_pkg "${kernel_sources}" ||
         spawn_chroot "emerge ${emerge_global_opts} ${kernel_sources}" || die "Could not emerge kernel sources"
 
+    # the ebuild only creates the /usr/src/linux symlink with USE=symlink
+    # (K_SYMLINK>0), which is not in the default USE set - genkernel/kigen
+    # die on a missing tree, so verify and fix it up before handing over
+    check_kernel_symlink || die "Could not ensure /usr/src/linux symlink - no kernel tree found in ${chroot_dir}/usr/src"
+
     if [ "${kernel_builder}" == "genkernel" ]; then
         if [ -n "${kernel_config_uri}" ]; then
             fetch "${kernel_config_uri}" "${chroot_dir}/tmp/kconfig" || die "Could not fetch kernel config"

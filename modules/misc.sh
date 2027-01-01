@@ -72,6 +72,28 @@ check_emerge_installed_pkg() {
     fi
 }
 
+check_kernel_symlink() {
+    # genkernel and kigen expect the kernel tree at /usr/src/linux.
+    # kernel-2.eclass only creates that symlink in postinst when
+    # K_SYMLINK>0, i.e. with USE=symlink - which is not part of the
+    # default USE set - so it can be missing even when the sources
+    # merged fine (and tarball-based flows never create it).
+    # Verify it exists and recreate it from the real tree when missing.
+    if [ -d "${chroot_dir}/usr/src/linux" ]; then
+        return 0
+    fi
+
+    local ksrc
+    ksrc=$(find "${chroot_dir}/usr/src" -maxdepth 1 -type d -name 'linux-*' 2>/dev/null | head -1)
+    if [ -z "${ksrc}" ]; then
+        return 1
+    fi
+
+    debug check_kernel_symlink "/usr/src/linux missing, symlinking to $(basename "${ksrc}")"
+    spawn_chroot "ln -sfn $(basename "${ksrc}") /usr/src/linux" || return 1
+    return 0
+}
+
 secs_to_minutes_to_hours() {
     local secs=$1 h m s
 
