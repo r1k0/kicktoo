@@ -1082,22 +1082,43 @@ cleanup() {
         done
     fi
 
-    # NOTE let lvm cleanup before luks
-    # FIXME what about luks inside lvm??
-    for volgroup in $(set | grep '^lvm_volgroup_' | cut -d= -f1 | sed -e 's:^lvm_volgroup_::' | sort); do
-        spawn "vgchange -a n ${volgroup}" || warn "Could not remove vg ${volgroup}"
-        sleep 0.2
-    done
-    for luksdev in $(set | grep '^luks=' | cut -d= -f2); do
-        luksdev=$(echo "${luksdev}" | cut -d: -f2)
-        # NOTE a mapper that is not active (already removed, or never opened)
-        #       makes cryptsetup remove fail with "not active"; that is not an
-        #       error, so only remove mappers that are actually present
-        if [ -e "${mapper_dir:-/dev/mapper}/${luksdev}" ]; then
-            spawn "cryptsetup remove ${luksdev}" || warn "Could not remove luks device /dev/mapper/${luksdev}"
+    # NOTE cleanup order follows the stacking, detected live from the device
+    #       paths via luks_on_lvm(), not from the profile name:
+    #       - LUKS-on-LVM (reverse stacking): the LUKS mappers sit on top of
+    #         the LVs, so they must be removed before the volume group can be
+    #         deactivated, or vgchange fails with "N open logical volume(s)".
+    #       - LVM-on-LUKS (normal stacking): the LUKS mapper is the PV, so the
+    #         volume group must be deactivated before the LUKS mapper is removed.
+    if luks_on_lvm; then
+        # LUKS-on-LVM: remove the LUKS mappers first, then deactivate the VG
+        for luksdev in $(set | grep '^luks=' | cut -d= -f2); do
+            luksdev=$(echo "${luksdev}" | cut -d: -f2)
+            # NOTE a mapper that is not active (already removed, or never opened)
+            #       makes cryptsetup remove fail with "not active"; that is not an
+            #       error, so only remove mappers that are actually present
+            if [ -e "${mapper_dir:-/dev/mapper}/${luksdev}" ]; then
+                spawn "cryptsetup remove ${luksdev}" || warn "Could not remove luks device /dev/mapper/${luksdev}"
+                sleep 0.2
+            fi
+        done
+        for volgroup in $(set | grep '^lvm_volgroup_' | cut -d= -f1 | sed -e 's:^lvm_volgroup_::' | sort); do
+            spawn "vgchange -a n ${volgroup}" || warn "Could not remove vg ${volgroup}"
             sleep 0.2
-        fi
-    done
+        done
+    else
+        # LVM-on-LUKS: deactivate the VG first, then remove the LUKS mapper
+        for volgroup in $(set | grep '^lvm_volgroup_' | cut -d= -f1 | sed -e 's:^lvm_volgroup_::' | sort); do
+            spawn "vgchange -a n ${volgroup}" || warn "Could not remove vg ${volgroup}"
+            sleep 0.2
+        done
+        for luksdev in $(set | grep '^luks=' | cut -d= -f2); do
+            luksdev=$(echo "${luksdev}" | cut -d: -f2)
+            if [ -e "${mapper_dir:-/dev/mapper}/${luksdev}" ]; then
+                spawn "cryptsetup remove ${luksdev}" || warn "Could not remove luks device /dev/mapper/${luksdev}"
+                sleep 0.2
+            fi
+        done
+    fi
 
     # NOTE possible leftovers like /mnt/gentoo/boot that gets mounted twice, not needed anymore but does no harm
     #if [ -f "/proc/mounts" ]; then
