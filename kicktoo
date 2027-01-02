@@ -144,6 +144,7 @@ while [ ${#} -gt 0 ]; do
             echo "'${import_file}' is not a file"
             exit 1
         }
+        shift
         ;;
     -e | --export)
         export_set="yes"
@@ -152,6 +153,7 @@ while [ ${#} -gt 0 ]; do
             echo "--export needs a file name"
             exit 1
         }
+        shift
         ;;
     -c|--client)
         server=${1}
@@ -183,6 +185,7 @@ while [ ${#} -gt 0 ]; do
             echo "'${profile}' is not a file"
             exit 1
         }
+        shift
         ;;
     -u | --dump)
         verbose="no"

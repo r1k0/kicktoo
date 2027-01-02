@@ -216,10 +216,10 @@ setup_luks() {
                 ;;
             *)
                 if [ -n "${luks_key}" ]; then
-                    lukscmd="cryptsetup -c ${cipher_name}-${cipher_mode}:${lhash} luksFormat ${devicetmp} /mnt/$(basename "${luks_remdev}")${luks_key} && \
+                    lukscmd="cryptsetup -c ${cipher_name}-${cipher_mode} --hash ${lhash} luksFormat ${devicetmp} /mnt/$(basename "${luks_remdev}")${luks_key} && \
                         cryptsetup --key-file /mnt/$(basename "${luks_remdev}")${luks_key} luksOpen ${devicetmp} ${luks_mapper}"
                 else
-                    lukscmd="echo ${boot_password} | cryptsetup -c ${cipher_name}-${cipher_mode}:${lhash} luksFormat ${devicetmp} && echo ${boot_password} | cryptsetup luksOpen ${devicetmp} ${luks_mapper}"
+                    lukscmd="echo ${boot_password} | cryptsetup -c ${cipher_name}-${cipher_mode} --hash ${lhash} luksFormat ${devicetmp} && echo ${boot_password} | cryptsetup luksOpen ${devicetmp} ${luks_mapper}"
                 fi
                 ;;
             esac

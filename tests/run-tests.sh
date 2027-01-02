@@ -389,6 +389,33 @@ runstep kicktoo_test_step "simulated step" >/dev/null 2>&1
 assert_eq "runstep runs steps with autoresume off" "ran" "$(cat "${spawn_log}")"
 unset do_kicktoo_test_step kicktoo_test_step
 
+# setup_luks must pass cipher and hash as separate options: LUKS2 keyslot
+# encryption rejects a hash component inside -c (cryptsetup >= 2.8 fails at
+# format time, and a keyslot written with "cipher:hash" fails at open time
+# with "Cannot use <cipher> cipher for keyslot encryption")
+do_setup_luks=yes
+autoresume_profile_dir="/tmp/kt-luks-test-nonexistent-$$"
+luks="/dev/sda2:root:aes:cbc-plain:sha256"
+boot_password="***"
+luks_key=""
+luks_remdev=""
+: >"${spawn_log}"
+setup_luks >/dev/null 2>&1
+assert_grep "setup_luks passes cipher and hash separately" -- "-c aes-cbc-plain --hash sha256 luksFormat /dev/sda2" "$(cat "${spawn_log}")"
+if grep -q "aes-cbc-plain:sha256" "${spawn_log}"; then
+    not_ok "setup_luks keeps hash out of the -c spec"
+else
+    ok "setup_luks keeps hash out of the -c spec"
+fi
+
+# same for the key-file branch
+luks_key="/root.key"
+luks_remdev="/dev/sda1"
+: >"${spawn_log}"
+setup_luks >/dev/null 2>&1
+assert_grep "setup_luks key-file branch passes cipher and hash separately" -- "-c aes-cbc-plain --hash sha256 luksFormat /dev/sda2" "$(cat "${spawn_log}")"
+unset do_setup_luks luks boot_password luks_key luks_remdev autoresume_profile_dir
+
 echo "== CLI smoke tests =="
 tmp_profile=$(mktemp /tmp/kicktoo-test-profile.XXXXXX)
 cat >"${tmp_profile}" <<'EOF'
@@ -420,6 +447,16 @@ export_rc=$?
 assert_eq "--export exits 0" "0" "${export_rc}"
 assert_grep "--export writes config file" "# === END VARIABLES ===" "$(cat "${export_file}")"
 assert_grep "--export includes profile vars" "Europe/Amsterdam" "$(cat "${export_file}")"
+
+# --export to a target that does not exist yet must work: the bare-argument
+# case must not treat the (not yet created) export file as a profile path
+new_export_file="/tmp/kicktoo-test-export-new-$$.conf"
+rm -f "${new_export_file}"
+./kicktoo --export "${new_export_file}" --profile "${tmp_profile}" >/dev/null 2>&1
+new_export_rc=$?
+assert_eq "--export to new file exits 0" "0" "${new_export_rc}"
+assert_grep "--export to new file writes config" "# === END VARIABLES ===" "$(cat "${new_export_file}" 2>/dev/null)"
+rm -f "${new_export_file}"
 
 # --dialog generates a working profile from piped answers
 printf 'sda\n100M\n2048M\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
