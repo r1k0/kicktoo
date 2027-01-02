@@ -1050,12 +1050,14 @@ cleanup() {
     [ -n "$1" ] && function warn() { false; }
 
     # NOTE makes sense to swapoff before all I think
-    # NOTE only deactivate devices that are actually active swap - a repeated
-    #       cleanup pass or a never-activated swap would otherwise warn
-    for swap in ${swapoffs}; do
-        if grep -q "^${swap}[[:space:]]" /proc/swaps 2>/dev/null; then
-            spawn "swapoff ${swap}" || warn "Could not deactivate swap on ${swap}"
-        fi
+    # NOTE deactivate every active swap device, listed straight from
+    #       /proc/swaps. ${swapoffs} only remembers what THIS session
+    #       activated, so a leftover mapper from an earlier run would stay
+    #       active and the cryptsetup remove below would fail with EBUSY;
+    #       reading /proc/swaps also catches a device listed as /dev/dm-N
+    #       instead of its /dev/mapper name.
+    for swap in $(awk 'NR > 1 { print $1 }' "${swaps_file:-/proc/swaps}" 2>/dev/null); do
+        spawn "swapoff ${swap}" || warn "Could not deactivate swap on ${swap}"
     done
 
     if [ -f "/proc/mounts" ]; then
@@ -1088,8 +1090,13 @@ cleanup() {
     done
     for luksdev in $(set | grep '^luks=' | cut -d= -f2); do
         luksdev=$(echo "${luksdev}" | cut -d: -f2)
-        spawn "cryptsetup remove ${luksdev}" || warn "Could not remove luks device /dev/mapper/${luksdev}"
-        sleep 0.2
+        # NOTE a mapper that is not active (already removed, or never opened)
+        #       makes cryptsetup remove fail with "not active"; that is not an
+        #       error, so only remove mappers that are actually present
+        if [ -e "/dev/mapper/${luksdev}" ]; then
+            spawn "cryptsetup remove ${luksdev}" || warn "Could not remove luks device /dev/mapper/${luksdev}"
+            sleep 0.2
+        fi
     done
 
     # NOTE possible leftovers like /mnt/gentoo/boot that gets mounted twice, not needed anymore but does no harm
