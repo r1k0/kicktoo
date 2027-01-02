@@ -10,6 +10,13 @@
 #
 # Prompts use plain 'read' so the dialog works on any livecd and can be
 # scripted (answers piped through stdin, defaults on empty lines).
+#
+# Answering the LUKS question with yes generates an encrypted layout:
+# boot stays plain, swap and root become LUKS mappers (/dev/mapper/swap,
+# /dev/mapper/root) formatted and mounted through them, genkernel gets
+# --luks, grub/lilo get crypt_root=<unencrypted root device>, and openrc
+# gets the dmcrypt service (systemd needs nothing extra: the engine
+# writes /etc/crypttab from the luks variable).
 
 ask() {
     local prompt=$1
@@ -22,13 +29,21 @@ ask() {
 
 run_dialog() {
     local disk boot_size swap_size rootfs init hostname keymap timezone
-    local root_password bootloader kernel
+    local root_password bootloader kernel luks_answer luks_enc root_part
 
     debug dialog "starting interactive profile generation"
 
     disk=$(ask "Target disk (e.g. sda)" "sda")
     boot_size=$(ask "Boot partition size" "100M")
-    swap_size=$(ask "Swap size (blank for no swap)" "2048M")
+    # NOTE the default is empty on purpose: ask() falls back to the default
+    # on an empty line, so a non-empty default would make "blank for no
+    # swap" impossible - blank has to yield an empty swap_size
+    swap_size=$(ask "Swap size (blank for no swap)" "")
+    luks_answer=$(ask "Encrypt root and swap with LUKS (yes/no)" "no")
+    case "$(echo "${luks_answer}" | tr 'A-Z' 'a-z')" in
+    y | yes) luks_enc="yes" ;;
+    *) luks_enc="no" ;;
+    esac
     rootfs=$(ask "Root filesystem (ext2/ext3/ext4/btrfs/xfs)" "ext4")
     init=$(ask "Init system (openrc/systemd)" "systemd")
     hostname=$(ask "Hostname" "gentoo")
@@ -37,6 +52,13 @@ run_dialog() {
     root_password=$(ask "Root password" "changeme")
     bootloader=$(ask "Bootloader (grub/syslinux/lilo)" "grub")
     kernel=$(ask "Kernel sources" "gentoo-sources")
+
+    # root lands on the third partition when swap exists, second otherwise
+    if [ -n "${swap_size}" ]; then
+        root_part=3
+    else
+        root_part=2
+    fi
 
     dialog_profile="/tmp/kicktoo-dialog.profile"
 
@@ -55,21 +77,50 @@ run_dialog() {
         else
             echo "part ${disk} 2 83 +"
         fi
+
+        if [ "${luks_enc}" == "yes" ]; then
+            echo ""
+            echo "luks bootpw    ${root_password}    # CHANGE ME"
+            if [ -n "${swap_size}" ]; then
+                echo "luks /dev/${disk}2 swap aes cbc-plain sha256"
+            fi
+            echo "luks /dev/${disk}${root_part} root aes cbc-plain sha256"
+        fi
+
         echo ""
         echo "format /dev/${disk}1 ext2"
         if [ -n "${swap_size}" ]; then
-            echo "format /dev/${disk}2 swap"
-            echo "format /dev/${disk}3 ${rootfs}"
+            if [ "${luks_enc}" == "yes" ]; then
+                echo "format /dev/mapper/swap swap"
+                echo "format /dev/mapper/root ${rootfs}"
+            else
+                echo "format /dev/${disk}2 swap"
+                echo "format /dev/${disk}3 ${rootfs}"
+            fi
         else
-            echo "format /dev/${disk}2 ${rootfs}"
+            if [ "${luks_enc}" == "yes" ]; then
+                echo "format /dev/mapper/root ${rootfs}"
+            else
+                echo "format /dev/${disk}2 ${rootfs}"
+            fi
         fi
+
         echo ""
         echo "mountfs /dev/${disk}1 ext2 /boot"
         if [ -n "${swap_size}" ]; then
-            echo "mountfs /dev/${disk}2 swap"
-            echo "mountfs /dev/${disk}3 ${rootfs} / noatime"
+            if [ "${luks_enc}" == "yes" ]; then
+                echo "mountfs /dev/mapper/swap swap"
+                echo "mountfs /dev/mapper/root ${rootfs} / noatime"
+            else
+                echo "mountfs /dev/${disk}2 swap"
+                echo "mountfs /dev/${disk}3 ${rootfs} / noatime"
+            fi
         else
-            echo "mountfs /dev/${disk}2 ${rootfs} / noatime"
+            if [ "${luks_enc}" == "yes" ]; then
+                echo "mountfs /dev/mapper/root ${rootfs} / noatime"
+            else
+                echo "mountfs /dev/${disk}2 ${rootfs} / noatime"
+            fi
         fi
         echo ""
         echo "# retrieve latest autobuild stage version for stage_uri"
@@ -80,7 +131,11 @@ run_dialog() {
         echo "kernel_sources          ${kernel}"
         echo "initramfs_builder genkernel"
         echo "genkernel_kernel_opts    --loglevel=5"
-        echo "genkernel_initramfs_opts --loglevel=5"
+        if [ "${luks_enc}" == "yes" ]; then
+            echo "genkernel_initramfs_opts --loglevel=5 --luks"
+        else
+            echo "genkernel_initramfs_opts --loglevel=5"
+        fi
         echo ""
         case "${bootloader}" in
         syslinux | lilo)
@@ -91,12 +146,30 @@ run_dialog() {
             echo "grub_install /dev/${disk}"
             ;;
         esac
+        if [ "${luks_enc}" == "yes" ]; then
+            # NOTE the initramfs needs the unencrypted device holding the root mapper
+            echo "bootloader_kernel_args   crypt_root=/dev/${disk}${root_part}"
+        fi
         echo ""
         echo "timezone                ${timezone}"
         echo "rootpw                  ${root_password}"
         echo "keymap                  ${keymap}"
         echo "hostname                ${hostname}"
         echo "extra_packages          net-misc/dhcpcd # vim openssh"
+        if [ "${luks_enc}" == "yes" ]; then
+            if [ "${init}" == "openrc" ]; then
+                # NOTE with systemd the engine writes /etc/crypttab instead
+                echo ""
+                echo "rcadd                    dmcrypt default"
+            fi
+            echo ""
+            echo "# NOTE cryptsetup must be installed before the kernel"
+            echo "pre_build_kernel() {"
+            echo "    spawn_chroot \"emerge cryptsetup --autounmask-write\" || die \"could not autounmask cryptsetup\""
+            echo "    spawn_chroot \"etc-update --automode -5\" || die \"could not etc-update --automode -5\""
+            echo "    spawn_chroot \"emerge cryptsetup -q\" || die \"could not emerge cryptsetup\""
+            echo "}"
+        fi
     } >"${dialog_profile}"
 
     notify "Profile written to ${dialog_profile}"

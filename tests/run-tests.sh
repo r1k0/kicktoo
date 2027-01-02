@@ -482,7 +482,9 @@ assert_grep "--export to new file writes config" "# === END VARIABLES ===" "$(ca
 rm -f "${new_export_file}"
 
 # --dialog generates a working profile from piped answers
-printf 'sda\n100M\n2048M\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+# question order: disk, boot, swap, luks, rootfs, init, hostname, keymap,
+# timezone, root password, bootloader, kernel
+printf 'sda\n100M\n2048M\nno\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
     ./kicktoo --dialog >/dev/null 2>&1
 dialog_rc=$?
 assert_eq "--dialog exits 0" "0" "${dialog_rc}"
@@ -492,10 +494,49 @@ assert_grep "--dialog writes bootloader" "bootloader              grub" "$(cat /
 assert_grep "--dialog writes hostname" "hostname                myhost" "$(cat /tmp/kicktoo-dialog.profile)"
 
 # --dialog with empty stdin falls back to all defaults
-printf '\n\n\n\n\n\n\n\n\n\n\n' | ./kicktoo --dialog >/dev/null 2>&1
+printf '\n\n\n\n\n\n\n\n\n\n\n\n' | ./kicktoo --dialog >/dev/null 2>&1
 assert_grep "--dialog defaults: disk" "part sda 1 83 100M" "$(cat /tmp/kicktoo-dialog.profile)"
 assert_grep "--dialog defaults: bootloader" "bootloader              grub" "$(cat /tmp/kicktoo-dialog.profile)"
-rm -f /tmp/kicktoo-dialog.profile
+if grep -q "luks bootpw" /tmp/kicktoo-dialog.profile; then
+    not_ok "--dialog defaults: no luks"
+else
+    ok "--dialog defaults: no luks"
+fi
+
+# --dialog with LUKS (systemd): encrypted root/swap through mappers;
+# crypttab is written by the engine, so the profile must NOT rcadd dmcrypt
+printf 'sda\n100M\n2048M\nyes\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+    ./kicktoo --dialog >/dev/null 2>&1
+assert_grep "--dialog luks: boot password" "luks bootpw.*secret" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks: swap device" "luks /dev/sda2 swap aes cbc-plain sha256" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks: root device" "luks /dev/sda3 root aes cbc-plain sha256" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks: format mapper root" "format /dev/mapper/root ext4" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks: mount mapper root" "mountfs /dev/mapper/root ext4 / noatime" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks: genkernel --luks" "--luks" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks: crypt_root kernel arg" "crypt_root=/dev/sda3" "$(cat /tmp/kicktoo-dialog.profile)"
+if grep -q "rcadd" /tmp/kicktoo-dialog.profile; then
+    not_ok "--dialog luks systemd: crypttab is engine-side, no rcadd"
+else
+    ok "--dialog luks systemd: crypttab is engine-side, no rcadd"
+fi
+# the generated profile must parse: strip the network stage lines, then dump
+grep -v 'stage_latest' /tmp/kicktoo-dialog.profile >/tmp/kicktoo-dialog-luks-nostage.profile
+./kicktoo --dump --profile /tmp/kicktoo-dialog-luks-nostage.profile >/dev/null 2>&1
+luks_dump_rc=$?
+assert_eq "--dialog luks profile parses" "0" "${luks_dump_rc}"
+
+# --dialog with LUKS (openrc): the dmcrypt service must be enabled
+printf 'sda\n100M\n2048M\nyes\next4\nopenrc\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+    ./kicktoo --dialog >/dev/null 2>&1
+assert_grep "--dialog luks openrc: rcadd dmcrypt" "rcadd.*dmcrypt default" "$(cat /tmp/kicktoo-dialog.profile)"
+
+# --dialog with LUKS and no swap: root is the second partition
+printf 'sda\n100M\n\nyes\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+    ./kicktoo --dialog >/dev/null 2>&1
+assert_grep "--dialog luks no swap: root on sda2" "luks /dev/sda2 root aes cbc-plain sha256" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks no swap: crypt_root sda2" "crypt_root=/dev/sda2" "$(cat /tmp/kicktoo-dialog.profile)"
+
+rm -f /tmp/kicktoo-dialog.profile /tmp/kicktoo-dialog-luks-nostage.profile
 
 rm -f "${tmp_profile}" "${export_file}"
 
