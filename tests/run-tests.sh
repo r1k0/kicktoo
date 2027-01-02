@@ -482,9 +482,9 @@ assert_grep "--export to new file writes config" "# === END VARIABLES ===" "$(ca
 rm -f "${new_export_file}"
 
 # --dialog generates a working profile from piped answers
-# question order: disk, boot, swap, luks, rootfs, init, hostname, keymap,
-# timezone, root password, bootloader, kernel
-printf 'sda\n100M\n2048M\nno\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+# question order: disk, boot, swap, luks, lvm, [root size when lvm],
+# rootfs, init, hostname, keymap, timezone, root password, bootloader, kernel
+printf 'sda\n100M\n2048M\nno\nno\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
     ./kicktoo --dialog >/dev/null 2>&1
 dialog_rc=$?
 assert_eq "--dialog exits 0" "0" "${dialog_rc}"
@@ -494,7 +494,7 @@ assert_grep "--dialog writes bootloader" "bootloader              grub" "$(cat /
 assert_grep "--dialog writes hostname" "hostname                myhost" "$(cat /tmp/kicktoo-dialog.profile)"
 
 # --dialog with empty stdin falls back to all defaults
-printf '\n\n\n\n\n\n\n\n\n\n\n\n' | ./kicktoo --dialog >/dev/null 2>&1
+printf '\n\n\n\n\n\n\n\n\n\n\n\n\n' | ./kicktoo --dialog >/dev/null 2>&1
 assert_grep "--dialog defaults: disk" "part sda 1 83 100M" "$(cat /tmp/kicktoo-dialog.profile)"
 assert_grep "--dialog defaults: bootloader" "bootloader              grub" "$(cat /tmp/kicktoo-dialog.profile)"
 if grep -q "luks bootpw" /tmp/kicktoo-dialog.profile; then
@@ -502,10 +502,15 @@ if grep -q "luks bootpw" /tmp/kicktoo-dialog.profile; then
 else
     ok "--dialog defaults: no luks"
 fi
+if grep -q "lvm_volgroup" /tmp/kicktoo-dialog.profile; then
+    not_ok "--dialog defaults: no lvm"
+else
+    ok "--dialog defaults: no lvm"
+fi
 
 # --dialog with LUKS (systemd): encrypted root/swap through mappers;
 # crypttab is written by the engine, so the profile must NOT rcadd dmcrypt
-printf 'sda\n100M\n2048M\nyes\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+printf 'sda\n100M\n2048M\nyes\nno\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
     ./kicktoo --dialog >/dev/null 2>&1
 assert_grep "--dialog luks: boot password" "luks bootpw.*secret" "$(cat /tmp/kicktoo-dialog.profile)"
 assert_grep "--dialog luks: swap device" "luks /dev/sda2 swap aes cbc-plain sha256" "$(cat /tmp/kicktoo-dialog.profile)"
@@ -526,17 +531,79 @@ luks_dump_rc=$?
 assert_eq "--dialog luks profile parses" "0" "${luks_dump_rc}"
 
 # --dialog with LUKS (openrc): the dmcrypt service must be enabled
-printf 'sda\n100M\n2048M\nyes\next4\nopenrc\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+printf 'sda\n100M\n2048M\nyes\nno\next4\nopenrc\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
     ./kicktoo --dialog >/dev/null 2>&1
 assert_grep "--dialog luks openrc: rcadd dmcrypt" "rcadd.*dmcrypt default" "$(cat /tmp/kicktoo-dialog.profile)"
 
 # --dialog with LUKS and no swap: root is the second partition
-printf 'sda\n100M\n\nyes\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+printf 'sda\n100M\n\nyes\nno\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
     ./kicktoo --dialog >/dev/null 2>&1
 assert_grep "--dialog luks no swap: root on sda2" "luks /dev/sda2 root aes cbc-plain sha256" "$(cat /tmp/kicktoo-dialog.profile)"
 assert_grep "--dialog luks no swap: crypt_root sda2" "crypt_root=/dev/sda2" "$(cat /tmp/kicktoo-dialog.profile)"
 
-rm -f /tmp/kicktoo-dialog.profile /tmp/kicktoo-dialog-luks-nostage.profile
+# --dialog with LVM (systemd): a volume group on its own 8e partition holds
+# usr/home/opt/var/tmp; root stays plain with an explicit size (two '+' parts
+# do not work); the initramfs activates the VG, so no rcadd under systemd
+printf 'sda\n100M\n2048M\nno\nyes\n16G\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+    ./kicktoo --dialog >/dev/null 2>&1
+assert_grep "--dialog lvm: root partition size" "part sda 3 83 16G" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm: 8e partition" "part sda 4 8e +" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm: volume group" "lvm_volgroup vg /dev/sda4" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm: logical volume" "lvm_logvol vg 10G   usr" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm: format lv" "format /dev/vg/usr ext4" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm: mount lv" "mountfs /dev/vg/usr ext4 /usr noatime" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm: plain root" "mountfs /dev/sda3 ext4 / noatime" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm: genkernel --lvm" "genkernel_initramfs_opts --loglevel=5 --lvm" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm: dolvm kernel arg" "bootloader_kernel_args   dolvm" "$(cat /tmp/kicktoo-dialog.profile)"
+if grep -q "crypt_root" /tmp/kicktoo-dialog.profile; then
+    not_ok "--dialog lvm: no crypt_root without luks"
+else
+    ok "--dialog lvm: no crypt_root without luks"
+fi
+if grep -q "rcadd" /tmp/kicktoo-dialog.profile; then
+    not_ok "--dialog lvm systemd: initramfs activates the VG, no rcadd"
+else
+    ok "--dialog lvm systemd: initramfs activates the VG, no rcadd"
+fi
+assert_grep "--dialog lvm: lvm2 in extra_packages" "extra_packages.*lvm2" "$(cat /tmp/kicktoo-dialog.profile)"
+grep -v 'stage_latest' /tmp/kicktoo-dialog.profile >/tmp/kicktoo-dialog-lvm-nostage.profile
+./kicktoo --dump --profile /tmp/kicktoo-dialog-lvm-nostage.profile >/dev/null 2>&1
+lvm_dump_rc=$?
+assert_eq "--dialog lvm profile parses" "0" "${lvm_dump_rc}"
+
+# --dialog with LVM (openrc): the lvm and lvm-monitoring services are enabled
+printf 'sda\n100M\n2048M\nno\nyes\n16G\next4\nopenrc\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+    ./kicktoo --dialog >/dev/null 2>&1
+assert_grep "--dialog lvm openrc: rcadd lvm" "rcadd.*lvm .*default" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm openrc: rcadd lvm-monitoring" "rcadd.*lvm-monitoring.*default" "$(cat /tmp/kicktoo-dialog.profile)"
+
+# --dialog with LUKS and LVM: the LUKS container wraps the LVM partition
+# (/dev/mapper/lvm holds the PV), root stays plain and crypt_root points at
+# the LUKS device - the gentoo-luks-lvm.profile layout
+printf 'sda\n100M\n2048M\nyes\nyes\n16G\next4\nopenrc\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+    ./kicktoo --dialog >/dev/null 2>&1
+assert_grep "--dialog luks+lvm: swap device" "luks /dev/sda2 swap aes cbc-plain sha256" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks+lvm: lvm device" "luks /dev/sda4 lvm aes cbc-plain sha256" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks+lvm: VG on mapper" "lvm_volgroup vg /dev/mapper/lvm" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks+lvm: plain root" "mountfs /dev/sda3 ext4 / noatime" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks+lvm: genkernel --luks --lvm" "genkernel_initramfs_opts --loglevel=5 --luks --lvm" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks+lvm: dolvm crypt_root" "bootloader_kernel_args   dolvm crypt_root=/dev/sda4" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks+lvm openrc: rcadd dmcrypt" "rcadd.*dmcrypt default" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog luks+lvm openrc: rcadd lvm" "rcadd.*lvm .*default" "$(cat /tmp/kicktoo-dialog.profile)"
+grep -v 'stage_latest' /tmp/kicktoo-dialog.profile >/tmp/kicktoo-dialog-lukslvm-nostage.profile
+./kicktoo --dump --profile /tmp/kicktoo-dialog-lukslvm-nostage.profile >/dev/null 2>&1
+lukslvm_dump_rc=$?
+assert_eq "--dialog luks+lvm profile parses" "0" "${lukslvm_dump_rc}"
+
+# --dialog with LVM and no swap: root is the second partition at the default
+# size (20G), the volume group takes the third
+printf 'sda\n100M\n\nno\nyes\n\next4\nsystemd\nmyhost\nde\nEurope/Amsterdam\nsecret\ngrub\ngentoo-sources\n' |
+    ./kicktoo --dialog >/dev/null 2>&1
+assert_grep "--dialog lvm no swap: root on sda2 default size" "part sda 2 83 20G" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm no swap: 8e on sda3" "part sda 3 8e +" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm no swap: VG on sda3" "lvm_volgroup vg /dev/sda3" "$(cat /tmp/kicktoo-dialog.profile)"
+
+rm -f /tmp/kicktoo-dialog.profile /tmp/kicktoo-dialog-luks-nostage.profile /tmp/kicktoo-dialog-lvm-nostage.profile /tmp/kicktoo-dialog-lukslvm-nostage.profile
 
 rm -f "${tmp_profile}" "${export_file}"
 

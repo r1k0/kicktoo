@@ -17,6 +17,17 @@
 # --luks, grub/lilo get crypt_root=<unencrypted root device>, and openrc
 # gets the dmcrypt service (systemd needs nothing extra: the engine
 # writes /etc/crypttab from the luks variable).
+#
+# Answering the LVM question with yes adds a volume group ("vg") on its own
+# 8e partition holding /usr /home /opt /var /tmp; root stays a plain
+# partition (the layout of profiles/gentoo/gentoo-lvm.profile). Root then
+# needs an explicit size because the volume group takes all remaining
+# space - two '+' partitions do not work with sfdisk. With LUKS as well,
+# the LUKS container wraps the LVM partition (/dev/mapper/lvm holds the
+# PV) like profiles/gentoo/gentoo-luks-lvm.profile, root stays plain and
+# crypt_root points at the LUKS device. genkernel gets --lvm, the kernel
+# gets dolvm, and openrc gets the lvm/lvm-monitoring services (with
+# systemd the initramfs activates the volume group).
 
 ask() {
     local prompt=$1
@@ -29,7 +40,8 @@ ask() {
 
 run_dialog() {
     local disk boot_size swap_size rootfs init hostname keymap timezone
-    local root_password bootloader kernel luks_answer luks_enc root_part
+    local root_password bootloader kernel luks_answer luks_enc lvm_answer
+    local use_lvm root_part lvm_part root_size
 
     debug dialog "starting interactive profile generation"
 
@@ -44,6 +56,18 @@ run_dialog() {
     y | yes) luks_enc="yes" ;;
     *) luks_enc="no" ;;
     esac
+    lvm_answer=$(ask "Use LVM (yes/no)" "no")
+    case "$(echo "${lvm_answer}" | tr 'A-Z' 'a-z')" in
+    y | yes) use_lvm="yes" ;;
+    *) use_lvm="no" ;;
+    esac
+    # NOTE with LVM the root needs an explicit size: the volume group takes
+    # all remaining space and two '+' partitions do not work with sfdisk
+    if [ "${use_lvm}" == "yes" ]; then
+        root_size=$(ask "Root partition size" "20G")
+    else
+        root_size="+"
+    fi
     rootfs=$(ask "Root filesystem (ext2/ext3/ext4/btrfs/xfs)" "ext4")
     init=$(ask "Init system (openrc/systemd)" "systemd")
     hostname=$(ask "Hostname" "gentoo")
@@ -53,12 +77,14 @@ run_dialog() {
     bootloader=$(ask "Bootloader (grub/syslinux/lilo)" "grub")
     kernel=$(ask "Kernel sources" "gentoo-sources")
 
-    # root lands on the third partition when swap exists, second otherwise
+    # root lands on the third partition when swap exists, second otherwise;
+    # the LVM partition follows root
     if [ -n "${swap_size}" ]; then
         root_part=3
     else
         root_part=2
     fi
+    lvm_part=$((root_part + 1))
 
     dialog_profile="/tmp/kicktoo-dialog.profile"
 
@@ -73,9 +99,10 @@ run_dialog() {
         echo "part ${disk} 1 83 ${boot_size}"
         if [ -n "${swap_size}" ]; then
             echo "part ${disk} 2 82 ${swap_size}"
-            echo "part ${disk} 3 83 +"
-        else
-            echo "part ${disk} 2 83 +"
+        fi
+        echo "part ${disk} ${root_part} 83 ${root_size}"
+        if [ "${use_lvm}" == "yes" ]; then
+            echo "part ${disk} ${lvm_part} 8e +"
         fi
 
         if [ "${luks_enc}" == "yes" ]; then
@@ -84,7 +111,27 @@ run_dialog() {
             if [ -n "${swap_size}" ]; then
                 echo "luks /dev/${disk}2 swap aes cbc-plain sha256"
             fi
-            echo "luks /dev/${disk}${root_part} root aes cbc-plain sha256"
+            if [ "${use_lvm}" == "yes" ]; then
+                # NOTE the LUKS container wraps the LVM partition; root stays plain
+                echo "luks /dev/${disk}${lvm_part} lvm aes cbc-plain sha256"
+            else
+                echo "luks /dev/${disk}${root_part} root aes cbc-plain sha256"
+            fi
+        fi
+
+        if [ "${use_lvm}" == "yes" ]; then
+            echo ""
+            if [ "${luks_enc}" == "yes" ]; then
+                echo "lvm_volgroup vg /dev/mapper/lvm"
+            else
+                echo "lvm_volgroup vg /dev/${disk}${lvm_part}"
+            fi
+            echo ""
+            echo "lvm_logvol vg 10G   usr"
+            echo "lvm_logvol vg 5G    home"
+            echo "lvm_logvol vg 5G    opt"
+            echo "lvm_logvol vg 10G   var"
+            echo "lvm_logvol vg 2G    tmp"
         fi
 
         echo ""
@@ -92,16 +139,23 @@ run_dialog() {
         if [ -n "${swap_size}" ]; then
             if [ "${luks_enc}" == "yes" ]; then
                 echo "format /dev/mapper/swap swap"
-                echo "format /dev/mapper/root ${rootfs}"
             else
                 echo "format /dev/${disk}2 swap"
-                echo "format /dev/${disk}3 ${rootfs}"
             fi
+        fi
+        if [ "${use_lvm}" == "yes" ]; then
+            # NOTE root stays a plain partition; the LVs hold the extras
+            echo "format /dev/${disk}${root_part} ${rootfs}"
+            echo "format /dev/vg/usr ${rootfs}"
+            echo "format /dev/vg/home ${rootfs}"
+            echo "format /dev/vg/opt ${rootfs}"
+            echo "format /dev/vg/var ${rootfs}"
+            echo "format /dev/vg/tmp ${rootfs}"
         else
             if [ "${luks_enc}" == "yes" ]; then
                 echo "format /dev/mapper/root ${rootfs}"
             else
-                echo "format /dev/${disk}2 ${rootfs}"
+                echo "format /dev/${disk}${root_part} ${rootfs}"
             fi
         fi
 
@@ -110,16 +164,22 @@ run_dialog() {
         if [ -n "${swap_size}" ]; then
             if [ "${luks_enc}" == "yes" ]; then
                 echo "mountfs /dev/mapper/swap swap"
-                echo "mountfs /dev/mapper/root ${rootfs} / noatime"
             else
                 echo "mountfs /dev/${disk}2 swap"
-                echo "mountfs /dev/${disk}3 ${rootfs} / noatime"
             fi
+        fi
+        if [ "${use_lvm}" == "yes" ]; then
+            echo "mountfs /dev/${disk}${root_part} ${rootfs} / noatime"
+            echo "mountfs /dev/vg/usr ${rootfs} /usr noatime"
+            echo "mountfs /dev/vg/home ${rootfs} /home noatime"
+            echo "mountfs /dev/vg/opt ${rootfs} /opt noatime"
+            echo "mountfs /dev/vg/var ${rootfs} /var noatime"
+            echo "mountfs /dev/vg/tmp ${rootfs} /tmp noatime"
         else
             if [ "${luks_enc}" == "yes" ]; then
                 echo "mountfs /dev/mapper/root ${rootfs} / noatime"
             else
-                echo "mountfs /dev/${disk}2 ${rootfs} / noatime"
+                echo "mountfs /dev/${disk}${root_part} ${rootfs} / noatime"
             fi
         fi
         echo ""
@@ -131,8 +191,12 @@ run_dialog() {
         echo "kernel_sources          ${kernel}"
         echo "initramfs_builder genkernel"
         echo "genkernel_kernel_opts    --loglevel=5"
-        if [ "${luks_enc}" == "yes" ]; then
+        if [ "${luks_enc}" == "yes" ] && [ "${use_lvm}" == "yes" ]; then
+            echo "genkernel_initramfs_opts --loglevel=5 --luks --lvm"
+        elif [ "${luks_enc}" == "yes" ]; then
             echo "genkernel_initramfs_opts --loglevel=5 --luks"
+        elif [ "${use_lvm}" == "yes" ]; then
+            echo "genkernel_initramfs_opts --loglevel=5 --lvm"
         else
             echo "genkernel_initramfs_opts --loglevel=5"
         fi
@@ -146,7 +210,12 @@ run_dialog() {
             echo "grub_install /dev/${disk}"
             ;;
         esac
-        if [ "${luks_enc}" == "yes" ]; then
+        if [ "${use_lvm}" == "yes" ] && [ "${luks_enc}" == "yes" ]; then
+            # NOTE crypt_root points at the LUKS device wrapping the volume group
+            echo "bootloader_kernel_args   dolvm crypt_root=/dev/${disk}${lvm_part}"
+        elif [ "${use_lvm}" == "yes" ]; then
+            echo "bootloader_kernel_args   dolvm"
+        elif [ "${luks_enc}" == "yes" ]; then
             # NOTE the initramfs needs the unencrypted device holding the root mapper
             echo "bootloader_kernel_args   crypt_root=/dev/${disk}${root_part}"
         fi
@@ -155,19 +224,36 @@ run_dialog() {
         echo "rootpw                  ${root_password}"
         echo "keymap                  ${keymap}"
         echo "hostname                ${hostname}"
-        echo "extra_packages          net-misc/dhcpcd # vim openssh"
-        if [ "${luks_enc}" == "yes" ]; then
+        local extra_pkgs="net-misc/dhcpcd"
+        [ "${luks_enc}" == "yes" ] && extra_pkgs="cryptsetup ${extra_pkgs}"
+        [ "${use_lvm}" == "yes" ] && extra_pkgs="lvm2 ${extra_pkgs}"
+        echo "extra_packages          ${extra_pkgs} # vim openssh"
+        if [ "${luks_enc}" == "yes" ] || [ "${use_lvm}" == "yes" ]; then
             if [ "${init}" == "openrc" ]; then
-                # NOTE with systemd the engine writes /etc/crypttab instead
                 echo ""
-                echo "rcadd                    dmcrypt default"
+                [ "${luks_enc}" == "yes" ] && echo "rcadd                    dmcrypt default"
+                if [ "${use_lvm}" == "yes" ]; then
+                    echo "rcadd                    lvm            default"
+                    echo "rcadd                    lvm-monitoring default"
+                fi
+            else
+                echo ""
+                echo "# NOTE with systemd the engine writes /etc/crypttab (LUKS)"
+                echo "# NOTE with systemd the initramfs activates the volume group (dolvm)"
             fi
             echo ""
-            echo "# NOTE cryptsetup must be installed before the kernel"
+            echo "# NOTE cryptsetup/lvm2 must be installed before the kernel"
             echo "pre_build_kernel() {"
-            echo "    spawn_chroot \"emerge cryptsetup --autounmask-write\" || die \"could not autounmask cryptsetup\""
-            echo "    spawn_chroot \"etc-update --automode -5\" || die \"could not etc-update --automode -5\""
-            echo "    spawn_chroot \"emerge cryptsetup -q\" || die \"could not emerge cryptsetup\""
+            if [ "${luks_enc}" == "yes" ]; then
+                echo "    spawn_chroot \"emerge cryptsetup --autounmask-write\" || die \"could not autounmask cryptsetup\""
+                echo "    spawn_chroot \"etc-update --automode -5\" || die \"could not etc-update --automode -5\""
+                echo "    spawn_chroot \"emerge cryptsetup -q\" || die \"could not emerge cryptsetup\""
+            fi
+            if [ "${use_lvm}" == "yes" ]; then
+                echo "    spawn_chroot \"emerge lvm2 --autounmask-write\" || die \"could not autounmask lvm2\""
+                echo "    spawn_chroot \"etc-update --automode -5\" || die \"could not etc-update --automode -5\""
+                echo "    spawn_chroot \"emerge lvm2 -q\" || die \"could not emerge lvm2\""
+            fi
             echo "}"
         fi
     } >"${dialog_profile}"
