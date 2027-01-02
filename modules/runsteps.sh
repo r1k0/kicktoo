@@ -954,6 +954,21 @@ EOF
 install_extra_packages() {
     [ "$(eval $(echo echo "\${do_${FUNCNAME}}"))" == "yes" ] || return
 
+    # NOTE sys-fs/lvm2 only installs /etc/init.d/lvm and /etc/init.d/lvm-monitoring
+    #      when it is built with USE=lvm, and that flag is OFF by default
+    #      (Gentoo news item 2022-11-19, effective 2023-01-01). Without it the LVM
+    #      profiles' "rcadd lvm" dies in add_and_remove_services with
+    #      "rc-update: service 'lvm' does not exist".
+    #      This runstep is the first place the chroot's sys-fs/lvm2 is merged
+    #      (genkernel builds LVM2 from source into the initramfs, not the chroot),
+    #      so pinning the flag here lands it before lvm2 is ever emerged.
+    #      Detection is live: any lvm_volgroup_* set means an LVM layout is used.
+    if [ -n "$(set | grep '^lvm_volgroup_')" ]; then
+        debug install_extra_packages "pinning USE=lvm for sys-fs/lvm2"
+        mkdir -p "${chroot_dir}/etc/portage/package.use"
+        echo "sys-fs/lvm2 lvm" >>"${chroot_dir}/etc/portage/package.use/kicktoo-lvm"
+    fi
+
     if [ -z "${extra_packages}" ]; then
         debug install_extra_packages "no extra packages specified"
     else

@@ -321,6 +321,9 @@ run_dialog() {
                 echo "    spawn_chroot \"emerge cryptsetup -q\" || die \"could not emerge cryptsetup\""
             fi
             if [ "${use_lvm}" == "yes" ]; then
+                echo "    # NOTE sys-fs/lvm2 ships /etc/init.d/lvm and lvm-monitoring only with"
+                echo "    # NOTE USE=lvm, which is off by default (2023-01-01 news item)"
+                echo "    spawn_chroot \"mkdir -p /etc/portage/package.use && echo 'sys-fs/lvm2 lvm' >> /etc/portage/package.use/kicktoo-lvm\" || die \"could not pin USE=lvm for lvm2\""
                 echo "    spawn_chroot \"emerge lvm2 --autounmask-write\" || die \"could not autounmask lvm2\""
                 echo "    spawn_chroot \"etc-update --automode -5\" || die \"could not etc-update --automode -5\""
                 echo "    spawn_chroot \"emerge lvm2 -q\" || die \"could not emerge lvm2\""

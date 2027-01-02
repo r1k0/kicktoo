@@ -439,6 +439,32 @@ rm -f "${swaps_file}"
 rm -rf "${mapper_dir}"
 unset swaps_file mapper_dir luks swapoffs
 
+# install_extra_packages must pin USE=lvm for sys-fs/lvm2 when an LVM layout is
+# used, because lvm2 only ships /etc/init.d/lvm and /etc/init.d/lvm-monitoring
+# with that flag (off by default since the 2023-01-01 news item) - otherwise
+# rcadd lvm dies in add_and_remove_services.
+test_chroot=$(mktemp -d /tmp/kicktoo-test-chroot.XXXXXX)
+chroot_dir="${test_chroot}"
+do_install_extra_packages=yes
+extra_packages=""
+lvm_volgroup_vg="/dev/sda2"
+install_extra_packages >/dev/null 2>&1
+assert_eq "install_extra_packages pins USE=lvm for lvm2" \
+    "sys-fs/lvm2 lvm" "$(cat "${test_chroot}/etc/portage/package.use/kicktoo-lvm")"
+# and must NOT write the pin when no LVM layout is configured
+rm -rf "${test_chroot}"
+test_chroot=$(mktemp -d /tmp/kicktoo-test-chroot.XXXXXX)
+chroot_dir="${test_chroot}"
+unset lvm_volgroup_vg
+install_extra_packages >/dev/null 2>&1
+if [ -f "${test_chroot}/etc/portage/package.use/kicktoo-lvm" ]; then
+    not_ok "install_extra_packages skips the lvm pin without an LVM layout"
+else
+    ok "install_extra_packages skips the lvm pin without an LVM layout"
+fi
+rm -rf "${test_chroot}"
+unset chroot_dir do_install_extra_packages extra_packages
+
 echo "== CLI smoke tests =="
 tmp_profile=$(mktemp /tmp/kicktoo-test-profile.XXXXXX)
 cat >"${tmp_profile}" <<'EOF'
@@ -566,6 +592,7 @@ else
     ok "--dialog lvm systemd: initramfs activates the VG, no rcadd"
 fi
 assert_grep "--dialog lvm: lvm2 in extra_packages" "extra_packages.*lvm2" "$(cat /tmp/kicktoo-dialog.profile)"
+assert_grep "--dialog lvm: pre_build_kernel pins USE=lvm for lvm2" "could not pin USE=lvm for lvm2" "$(cat /tmp/kicktoo-dialog.profile)"
 grep -v 'stage_latest' /tmp/kicktoo-dialog.profile >/tmp/kicktoo-dialog-lvm-nostage.profile
 ./kicktoo --dump --profile /tmp/kicktoo-dialog-lvm-nostage.profile >/dev/null 2>&1
 lvm_dump_rc=$?
