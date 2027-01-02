@@ -18,16 +18,23 @@
 # gets the dmcrypt service (systemd needs nothing extra: the engine
 # writes /etc/crypttab from the luks variable).
 #
-# Answering the LVM question with yes adds a volume group ("vg") on its own
-# 8e partition holding /usr /home /opt /var /tmp; root stays a plain
-# partition (the layout of profiles/gentoo/gentoo-lvm.profile). Root then
-# needs an explicit size because the volume group takes all remaining
-# space - two '+' partitions do not work with sfdisk. With LUKS as well,
-# the LUKS container wraps the LVM partition (/dev/mapper/lvm holds the
-# PV) like profiles/gentoo/gentoo-luks-lvm.profile, root stays plain and
-# crypt_root points at the LUKS device. genkernel gets --lvm, the kernel
-# gets dolvm, and openrc gets the lvm/lvm-monitoring services (with
+# Answering the LVM question with yes adds a volume group ("vg"). Root then
+# needs an explicit size because the volume group takes all remaining space
+# - two '+' partitions do not work with sfdisk. genkernel gets --lvm, the
+# kernel gets dolvm, and openrc gets the lvm/lvm-monitoring services (with
 # systemd the initramfs activates the volume group).
+#
+# When BOTH LUKS and LVM are chosen, a stacking-order question decides how
+# they are layered:
+#   lvm-in-luks (default) - the LUKS container wraps the LVM partition
+#     (/dev/mapper/lvm holds the PV) like profiles/gentoo-luks-lvm.profile;
+#     root stays a plain partition.
+#   luks-in-lvm - the volume group sits on a plain partition and the root
+#     logical volume is LUKS-encrypted, like profiles/gentoo-lvm-luks.profile;
+#     the encrypted LV is referenced as /dev/mapper/vg-root so luks_on_lvm()
+#     makes the engine run setup_lvm before setup_luks.
+# Both get genkernel --lvm --luks, dolvm, and the lvm/lvm-monitoring/dmcrypt
+# services under openrc.
 
 ask() {
     local prompt=$1
@@ -41,7 +48,8 @@ ask() {
 run_dialog() {
     local disk boot_size swap_size rootfs init hostname keymap timezone
     local root_password bootloader kernel luks_answer luks_enc lvm_answer
-    local use_lvm root_part lvm_part root_size
+    local use_lvm stack_answer stack_order root_on_lvm root_part lvm_part
+    local root_size
 
     debug dialog "starting interactive profile generation"
 
@@ -61,10 +69,21 @@ run_dialog() {
     y | yes) use_lvm="yes" ;;
     *) use_lvm="no" ;;
     esac
+    # NOTE only meaningful when both LUKS and LVM are selected
+    stack_order="lvm-in-luks"
+    root_on_lvm="no"
+    if [ "${luks_enc}" == "yes" ] && [ "${use_lvm}" == "yes" ]; then
+        stack_answer=$(ask "Stack LVM inside LUKS or LUKS inside LVM (lvm-in-luks/luks-in-lvm)" "lvm-in-luks")
+        case "$(echo "${stack_answer}" | tr 'A-Z' 'a-z' | tr -d ' -_')" in
+        *luksinlvm*) stack_order="luks-in-lvm"; root_on_lvm="yes" ;;
+        *) stack_order="lvm-in-luks" ;;
+        esac
+    fi
     # NOTE with LVM the root needs an explicit size: the volume group takes
-    # all remaining space and two '+' partitions do not work with sfdisk
+    # all remaining space and two '+' partitions do not work with sfdisk.
+    # With luks-in-lvm the size applies to the root logical volume instead.
     if [ "${use_lvm}" == "yes" ]; then
-        root_size=$(ask "Root partition size" "20G")
+        root_size=$(ask "Root size" "20G")
     else
         root_size="+"
     fi
@@ -77,14 +96,24 @@ run_dialog() {
     bootloader=$(ask "Bootloader (grub/syslinux/lilo)" "grub")
     kernel=$(ask "Kernel sources" "gentoo-sources")
 
-    # root lands on the third partition when swap exists, second otherwise;
-    # the LVM partition follows root
-    if [ -n "${swap_size}" ]; then
-        root_part=3
+    # partition numbering: with luks-in-lvm root is a logical volume and only
+    # boot, swap and the LVM partition exist; otherwise root is a plain
+    # partition and the LVM partition follows it
+    if [ "${root_on_lvm}" == "yes" ]; then
+        root_part=""
+        if [ -n "${swap_size}" ]; then
+            lvm_part=3
+        else
+            lvm_part=2
+        fi
     else
-        root_part=2
+        if [ -n "${swap_size}" ]; then
+            root_part=3
+        else
+            root_part=2
+        fi
+        lvm_part=$((root_part + 1))
     fi
-    lvm_part=$((root_part + 1))
 
     dialog_profile="/tmp/kicktoo-dialog.profile"
 
@@ -100,9 +129,14 @@ run_dialog() {
         if [ -n "${swap_size}" ]; then
             echo "part ${disk} 2 82 ${swap_size}"
         fi
-        echo "part ${disk} ${root_part} 83 ${root_size}"
-        if [ "${use_lvm}" == "yes" ]; then
+        if [ "${root_on_lvm}" == "yes" ]; then
+            # NOTE no root partition: root is a logical volume inside the VG
             echo "part ${disk} ${lvm_part} 8e +"
+        else
+            echo "part ${disk} ${root_part} 83 ${root_size}"
+            if [ "${use_lvm}" == "yes" ]; then
+                echo "part ${disk} ${lvm_part} 8e +"
+            fi
         fi
 
         if [ "${luks_enc}" == "yes" ]; then
@@ -111,7 +145,11 @@ run_dialog() {
             if [ -n "${swap_size}" ]; then
                 echo "luks /dev/${disk}2 swap aes cbc-plain sha256"
             fi
-            if [ "${use_lvm}" == "yes" ]; then
+            if [ "${root_on_lvm}" == "yes" ]; then
+                # NOTE LUKS sits on the root logical volume; the mapper path is
+                # what makes luks_on_lvm run setup_lvm before setup_luks
+                echo "luks /dev/mapper/vg-root root aes cbc-plain sha256"
+            elif [ "${use_lvm}" == "yes" ]; then
                 # NOTE the LUKS container wraps the LVM partition; root stays plain
                 echo "luks /dev/${disk}${lvm_part} lvm aes cbc-plain sha256"
             else
@@ -121,17 +159,29 @@ run_dialog() {
 
         if [ "${use_lvm}" == "yes" ]; then
             echo ""
-            if [ "${luks_enc}" == "yes" ]; then
-                echo "lvm_volgroup vg /dev/mapper/lvm"
-            else
+            if [ "${root_on_lvm}" == "yes" ]; then
+                # NOTE the volume group sits on the plain LVM partition
                 echo "lvm_volgroup vg /dev/${disk}${lvm_part}"
+                echo ""
+                echo "lvm_logvol vg ${root_size} root"
+                echo "lvm_logvol vg 10G   usr"
+                echo "lvm_logvol vg 5G    home"
+                echo "lvm_logvol vg 5G    opt"
+                echo "lvm_logvol vg 10G   var"
+                echo "lvm_logvol vg 2G    tmp"
+            else
+                if [ "${luks_enc}" == "yes" ]; then
+                    echo "lvm_volgroup vg /dev/mapper/lvm"
+                else
+                    echo "lvm_volgroup vg /dev/${disk}${lvm_part}"
+                fi
+                echo ""
+                echo "lvm_logvol vg 10G   usr"
+                echo "lvm_logvol vg 5G    home"
+                echo "lvm_logvol vg 5G    opt"
+                echo "lvm_logvol vg 10G   var"
+                echo "lvm_logvol vg 2G    tmp"
             fi
-            echo ""
-            echo "lvm_logvol vg 10G   usr"
-            echo "lvm_logvol vg 5G    home"
-            echo "lvm_logvol vg 5G    opt"
-            echo "lvm_logvol vg 10G   var"
-            echo "lvm_logvol vg 2G    tmp"
         fi
 
         echo ""
@@ -143,7 +193,15 @@ run_dialog() {
                 echo "format /dev/${disk}2 swap"
             fi
         fi
-        if [ "${use_lvm}" == "yes" ]; then
+        if [ "${root_on_lvm}" == "yes" ]; then
+            # NOTE root is the encrypted root LV; the extras are plain LVs
+            echo "format /dev/mapper/root ${rootfs}"
+            echo "format /dev/vg/usr ${rootfs}"
+            echo "format /dev/vg/home ${rootfs}"
+            echo "format /dev/vg/opt ${rootfs}"
+            echo "format /dev/vg/var ${rootfs}"
+            echo "format /dev/vg/tmp ${rootfs}"
+        elif [ "${use_lvm}" == "yes" ]; then
             # NOTE root stays a plain partition; the LVs hold the extras
             echo "format /dev/${disk}${root_part} ${rootfs}"
             echo "format /dev/vg/usr ${rootfs}"
@@ -168,7 +226,14 @@ run_dialog() {
                 echo "mountfs /dev/${disk}2 swap"
             fi
         fi
-        if [ "${use_lvm}" == "yes" ]; then
+        if [ "${root_on_lvm}" == "yes" ]; then
+            echo "mountfs /dev/mapper/root ${rootfs} / noatime"
+            echo "mountfs /dev/vg/usr ${rootfs} /usr noatime"
+            echo "mountfs /dev/vg/home ${rootfs} /home noatime"
+            echo "mountfs /dev/vg/opt ${rootfs} /opt noatime"
+            echo "mountfs /dev/vg/var ${rootfs} /var noatime"
+            echo "mountfs /dev/vg/tmp ${rootfs} /tmp noatime"
+        elif [ "${use_lvm}" == "yes" ]; then
             echo "mountfs /dev/${disk}${root_part} ${rootfs} / noatime"
             echo "mountfs /dev/vg/usr ${rootfs} /usr noatime"
             echo "mountfs /dev/vg/home ${rootfs} /home noatime"
@@ -211,8 +276,14 @@ run_dialog() {
             ;;
         esac
         if [ "${use_lvm}" == "yes" ] && [ "${luks_enc}" == "yes" ]; then
-            # NOTE crypt_root points at the LUKS device wrapping the volume group
-            echo "bootloader_kernel_args   dolvm crypt_root=/dev/${disk}${lvm_part}"
+            if [ "${root_on_lvm}" == "yes" ]; then
+                # NOTE crypt_root is the encrypted root LV; dolvm activates the
+                # volume group before the initramfs unlocks it
+                echo "bootloader_kernel_args   dolvm crypt_root=/dev/mapper/vg-root"
+            else
+                # NOTE crypt_root points at the LUKS device wrapping the volume group
+                echo "bootloader_kernel_args   dolvm crypt_root=/dev/${disk}${lvm_part}"
+            fi
         elif [ "${use_lvm}" == "yes" ]; then
             echo "bootloader_kernel_args   dolvm"
         elif [ "${luks_enc}" == "yes" ]; then
