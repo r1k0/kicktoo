@@ -401,7 +401,7 @@ luks_key=""
 luks_remdev=""
 : >"${spawn_log}"
 setup_luks >/dev/null 2>&1
-assert_grep "setup_luks passes cipher and hash separately" -- "-c aes-cbc-plain --hash sha256 luksFormat /dev/sda2" "$(cat "${spawn_log}")"
+assert_grep "setup_luks passes cipher and hash separately" "-c aes-cbc-plain --hash sha256 luksFormat /dev/sda2" "$(cat "${spawn_log}")"
 if grep -q "aes-cbc-plain:sha256" "${spawn_log}"; then
     not_ok "setup_luks keeps hash out of the -c spec"
 else
@@ -413,8 +413,31 @@ luks_key="/root.key"
 luks_remdev="/dev/sda1"
 : >"${spawn_log}"
 setup_luks >/dev/null 2>&1
-assert_grep "setup_luks key-file branch passes cipher and hash separately" -- "-c aes-cbc-plain --hash sha256 luksFormat /dev/sda2" "$(cat "${spawn_log}")"
+assert_grep "setup_luks key-file branch passes cipher and hash separately" "-c aes-cbc-plain --hash sha256 luksFormat /dev/sda2" "$(cat "${spawn_log}")"
 unset do_setup_luks luks boot_password luks_key luks_remdev autoresume_profile_dir
+
+# cleanup must deactivate active swap read from /proc/swaps, not just the
+# devices this session recorded in ${swapoffs}: a leftover mapper from an
+# earlier run (or one listed as /dev/dm-N) would otherwise stay active and
+# cryptsetup remove would fail with EBUSY (gentoo-luks*.profile)
+swaps_file=$(mktemp /tmp/kicktoo-test-swaps.XXXXXX)
+printf 'Filename\t\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/mapper/swap\tpartition\t2097148\t0\t-2\n' >"${swaps_file}"
+mapper_dir=$(mktemp -d /tmp/kicktoo-test-mappers.XXXXXX)
+touch "${mapper_dir}/activemapper"
+luks="/dev/sda2:swap:aes:cbc-plain:sha256 /dev/sda3:activemapper:aes:cbc-plain:sha256 /dev/sdb1:gone:aes:cbc-plain:sha256"
+swapoffs=""
+: >"${spawn_log}"
+cleanup
+assert_grep "cleanup swaps off active swap from /proc/swaps" "swapoff /dev/mapper/swap" "$(cat "${spawn_log}")"
+assert_grep "cleanup removes an active luks mapper" "cryptsetup remove activemapper" "$(cat "${spawn_log}")"
+if grep -q "cryptsetup remove gone" "${spawn_log}"; then
+    not_ok "cleanup skips an inactive luks mapper"
+else
+    ok "cleanup skips an inactive luks mapper"
+fi
+rm -f "${swaps_file}"
+rm -rf "${mapper_dir}"
+unset swaps_file mapper_dir luks swapoffs
 
 echo "== CLI smoke tests =="
 tmp_profile=$(mktemp /tmp/kicktoo-test-profile.XXXXXX)

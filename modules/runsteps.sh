@@ -1093,7 +1093,7 @@ cleanup() {
         # NOTE a mapper that is not active (already removed, or never opened)
         #       makes cryptsetup remove fail with "not active"; that is not an
         #       error, so only remove mappers that are actually present
-        if [ -e "/dev/mapper/${luksdev}" ]; then
+        if [ -e "${mapper_dir:-/dev/mapper}/${luksdev}" ]; then
             spawn "cryptsetup remove ${luksdev}" || warn "Could not remove luks device /dev/mapper/${luksdev}"
             sleep 0.2
         fi
