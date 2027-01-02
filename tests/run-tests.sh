@@ -451,6 +451,12 @@ lvm_volgroup_vg="/dev/sda2"
 install_extra_packages >/dev/null 2>&1
 assert_eq "install_extra_packages pins USE=lvm for lvm2" \
     "sys-fs/lvm2 lvm" "$(cat "${test_chroot}/etc/portage/package.use/kicktoo-lvm")"
+# the pin alone is not enough: a pre_build_kernel hook may have already merged
+# lvm2 without USE=lvm, and check_emerge_installed_pkg would then skip it, so
+# the re-merge with --changed-use must be forced here
+assert_grep "install_extra_packages re-merges lvm2 with USE=lvm" \
+    "--changed-use sys-fs/lvm2" \
+    "$(cat "${spawn_log}")"
 # and must NOT write the pin when no LVM layout is configured
 rm -rf "${test_chroot}"
 test_chroot=$(mktemp -d /tmp/kicktoo-test-chroot.XXXXXX)

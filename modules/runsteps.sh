@@ -959,14 +959,19 @@ install_extra_packages() {
     #      (Gentoo news item 2022-11-19, effective 2023-01-01). Without it the LVM
     #      profiles' "rcadd lvm" dies in add_and_remove_services with
     #      "rc-update: service 'lvm' does not exist".
-    #      This runstep is the first place the chroot's sys-fs/lvm2 is merged
-    #      (genkernel builds LVM2 from source into the initramfs, not the chroot),
-    #      so pinning the flag here lands it before lvm2 is ever emerged.
     #      Detection is live: any lvm_volgroup_* set means an LVM layout is used.
     if [ -n "$(set | grep '^lvm_volgroup_')" ]; then
         debug install_extra_packages "pinning USE=lvm for sys-fs/lvm2"
         mkdir -p "${chroot_dir}/etc/portage/package.use"
         echo "sys-fs/lvm2 lvm" >>"${chroot_dir}/etc/portage/package.use/kicktoo-lvm"
+        # NOTE a pre_build_kernel hook in the profile may have already merged lvm2
+        #      without USE=lvm, because pre_build_kernel runs before build_kernel,
+        #      which runs before this runstep. The pin above only takes effect on a
+        #      fresh merge, and the loop below skips lvm2 via check_emerge_installed_pkg
+        #      because it is already installed. Force the re-merge here so the
+        #      init scripts get installed; --changed-use is a no-op when the flag
+        #      is already set.
+        spawn_chroot "emerge ${emerge_global_opts} --changed-use sys-fs/lvm2" || die "could not re-merge sys-fs/lvm2 with USE=lvm"
     fi
 
     if [ -z "${extra_packages}" ]; then
